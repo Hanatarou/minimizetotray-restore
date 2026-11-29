@@ -6,6 +6,8 @@
   Thunderbird treats it as a different add-on, so this version does not
   update an earlier one in place. Remove the old version first, then
   install this one and set your options again.
+- Declared `strict_max_version` `163.*`, because the add-on uses an
+  Experiment API.
 
 ## 1.3.3
 
