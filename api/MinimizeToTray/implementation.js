@@ -15,7 +15,7 @@ const { setTimeout } = ChromeUtils.importESModule(
 // swallowed inside an observer callback, which is why the delayed re-apply
 // below never actually ran until this was fixed.
 
-const ADDON_ID = "minimizetotray-restore@example.com";
+const ADDON_ID = "minimizetotray-restore@hanatarou.github.io";
 
 const CLOSE_TO_TRAY_PREF = "mail.closeToTray";
 const START_IN_TRAY_PREF = "mail.closeToTray.startInTray";

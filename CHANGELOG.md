@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.4
+
+- **New add-on ID:** `minimizetotray-restore@hanatarou.github.io`.
+  Thunderbird treats it as a different add-on, so this version does not
+  update an earlier one in place. Remove the old version first, then
+  install this one and set your options again.
+
 ## 1.3.3
 
 - **The tray state is no longer marked as pushed before the native write
