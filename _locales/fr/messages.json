@@ -36,7 +36,23 @@
     "description": "Checkbox label on the options page."
   },
   "optionsShowTooltipHint": {
-    "message": "Désactivez pour laisser l'infobulle de l'icône par défaut de Thunderbird.",
+    "message": "Désactivez pour n’afficher que le nom de l’application au survol de l’icône de la zone de notification.",
     "description": "Hint text under the show-tooltip checkbox."
+  },
+  "trayNoUnread": {
+    "message": "Aucun message non lu",
+    "description": "Tray icon tooltip when there is no unread mail."
+  },
+  "optionsWindowsOnly": {
+    "message": "Ce module ne fonctionne que sous Windows.",
+    "description": "Notice on the options page on Linux and macOS."
+  },
+  "optionsCountInboxOnlyLabel": {
+    "message": "Compter uniquement les messages non lus du courrier entrant",
+    "description": "Checkbox label on the options page."
+  },
+  "optionsCountInboxOnlyHint": {
+    "message": "Désactivé par défaut : les autres dossiers comptent aussi, sauf la corbeille, les indésirables, les brouillons, les messages envoyés, les modèles, la boîte d’envoi, les archives et les recherches enregistrées. Si activé, les sous-dossiers du courrier entrant ne comptent pas.",
+    "description": "Hint text under the count-inbox-only checkbox."
   }
 }

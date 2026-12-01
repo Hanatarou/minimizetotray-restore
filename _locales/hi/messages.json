@@ -36,7 +36,23 @@
     "description": "Checkbox label on the options page."
   },
   "optionsShowTooltipHint": {
-    "message": "ट्रे आइकन के टूलटिप को Thunderbird के डिफ़ॉल्ट पर छोड़ने के लिए इसे बंद करें।",
+    "message": "ट्रे आइकन पर पॉइंटर ले जाने पर केवल एप्लिकेशन का नाम दिखाने के लिए इसे बंद करें।",
     "description": "Hint text under the show-tooltip checkbox."
+  },
+  "trayNoUnread": {
+    "message": "कोई अपठित संदेश नहीं",
+    "description": "Tray icon tooltip when there is no unread mail."
+  },
+  "optionsWindowsOnly": {
+    "message": "यह ऐड-ऑन केवल Windows पर काम करता है।",
+    "description": "Notice on the options page on Linux and macOS."
+  },
+  "optionsCountInboxOnlyLabel": {
+    "message": "केवल इनबॉक्स के अपठित संदेश गिनें",
+    "description": "Checkbox label on the options page."
+  },
+  "optionsCountInboxOnlyHint": {
+    "message": "डिफ़ॉल्ट रूप से बंद: अन्य फ़ोल्डर भी गिने जाते हैं, ट्रैश, जंक, ड्राफ़्ट, भेजे गए, टेम्पलेट, आउटबॉक्स, संग्रह और सहेजी गई खोजों को छोड़कर। चालू होने पर, इनबॉक्स के सबफ़ोल्डर नहीं गिने जाते।",
+    "description": "Hint text under the count-inbox-only checkbox."
   }
 }

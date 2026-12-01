@@ -36,7 +36,23 @@
     "description": "Checkbox label on the options page."
   },
   "optionsShowTooltipHint": {
-    "message": "ট্রে আইকনের টুলটিপ Thunderbird-এর ডিফল্টে রাখতে এটি বন্ধ করুন।",
+    "message": "ট্রে আইকনের উপর পয়েন্টার রাখলে শুধু অ্যাপ্লিকেশনের নাম দেখাতে এটি বন্ধ করুন।",
     "description": "Hint text under the show-tooltip checkbox."
+  },
+  "trayNoUnread": {
+    "message": "কোনো অপঠিত বার্তা নেই",
+    "description": "Tray icon tooltip when there is no unread mail."
+  },
+  "optionsWindowsOnly": {
+    "message": "এই অ্যাড-অনটি শুধুমাত্র Windows-এ কাজ করে।",
+    "description": "Notice on the options page on Linux and macOS."
+  },
+  "optionsCountInboxOnlyLabel": {
+    "message": "শুধু ইনবক্সের অপঠিত বার্তা গণনা করুন",
+    "description": "Checkbox label on the options page."
+  },
+  "optionsCountInboxOnlyHint": {
+    "message": "ডিফল্টভাবে বন্ধ: অন্যান্য ফোল্ডারও গণনা করা হয়, তবে ট্র্যাশ, জাঙ্ক, খসড়া, প্রেরিত, টেমপ্লেট, আউটবক্স, আর্কাইভ এবং সংরক্ষিত অনুসন্ধান বাদে। চালু থাকলে, ইনবক্সের সাবফোল্ডার গণনা করা হয় না।",
+    "description": "Hint text under the count-inbox-only checkbox."
   }
 }

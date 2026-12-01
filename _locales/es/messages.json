@@ -36,7 +36,23 @@
     "description": "Checkbox label on the options page."
   },
   "optionsShowTooltipHint": {
-    "message": "Desactívalo para dejar la información del icono de la bandeja como la predeterminada de Thunderbird.",
+    "message": "Desactívelo para mostrar solo el nombre de la aplicación al señalar el icono de la bandeja.",
     "description": "Hint text under the show-tooltip checkbox."
+  },
+  "trayNoUnread": {
+    "message": "No hay mensajes sin leer",
+    "description": "Tray icon tooltip when there is no unread mail."
+  },
+  "optionsWindowsOnly": {
+    "message": "Este complemento solo funciona en Windows.",
+    "description": "Notice on the options page on Linux and macOS."
+  },
+  "optionsCountInboxOnlyLabel": {
+    "message": "Contar solo los mensajes no leídos de la bandeja de entrada",
+    "description": "Checkbox label on the options page."
+  },
+  "optionsCountInboxOnlyHint": {
+    "message": "Desactivado de forma predeterminada: las demás carpetas también cuentan, salvo Papelera, Correo no deseado, Borradores, Enviados, Plantillas, Bandeja de salida, Archivo y búsquedas guardadas. Si se activa, las subcarpetas de la bandeja de entrada no cuentan.",
+    "description": "Hint text under the count-inbox-only checkbox."
   }
 }

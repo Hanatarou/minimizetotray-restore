@@ -44,12 +44,22 @@ the platform and does nothing on non-Windows systems.
   button keeps quitting Thunderbird as usual.
 - **Tray tooltip with unread counts per account** (e.g.
   "work: 3\npersonal: 12"), kept correct even through Thunderbird's own
-  native tray icon churn at startup (see below).
+  native tray icon updates.
 - **Taskbar badge sync** — the unread badge on the Windows taskbar icon is
-  repainted with the same reliably-computed count as the tray icon, so the
-  two indicators always agree (see below).
+  repainted with the same count as the tray icon.
 - Works around a Thunderbird core bug where the message pane / thread pane
-  split resets when the window starts hidden.
+  split resets when the window starts hidden (classic and wide layouts).
+
+**What counts as unread:** every folder of every account, except Trash, Junk,
+Drafts, Sent, Templates, Outbox and Archives (with their subfolders) and saved
+searches. The option "Count unread mail in the Inbox only" (off by default)
+narrows this to each account's Inbox, without its subfolders. Windows limits the tooltip length: accounts that don't fit are summed
+in a final "… +N" line.
+
+**Thunderbird's own settings:** while the add-on is enabled, it manages
+Thunderbird's "Close to Tray" and "Start in tray" preferences from its own
+options page; change them there. The values you had before are put back when
+the add-on is disabled or removed.
 
 ## Installation
 
@@ -60,15 +70,24 @@ the platform and does nothing on non-Windows systems.
 
 ## Building from source
 
+This is the recipe the release workflow uses; on the same sources it produces
+the same bytes, so the published SHA-256 can be checked.
+
 ```sh
 git clone https://github.com/Hanatarou/minimizetotray-restore.git
 cd minimizetotray-restore
-zip -r -X minimizetotray-restore.xpi manifest.json background.js _locales api options icons
+export TZ=UTC LC_ALL=C
+find manifest.json background.js _locales api options icons \
+  -exec touch -d '@946684800' {} +
+zip -X minimizetotray-restore.xpi manifest.json background.js \
+  $(find _locales api options icons -type f | sort)
 ```
 
-Release builds are produced automatically: pushing a `v*` tag (or publishing
-a release) triggers the [Build XPI](.github/workflows/release.yml) workflow,
-which attaches `minimizetotray-restore-v<version>.xpi` and its
+Tests (Node 20 or later, no dependencies): `node --test tests/run.mjs`
+
+Pushing a `v*` tag triggers the [Build XPI](.github/workflows/release.yml)
+workflow, which runs the tests and attaches
+`minimizetotray-restore-v<version>.xpi` and its
 `minimizetotray-restore-v<version>.xpi.sha256.txt` checksum to the release.
 
 ## How it works
@@ -84,45 +103,20 @@ before Thunderbird quits, then disables `mail.closeToTray` again once
 running, so the close (X) button keeps its normal behavior unless "Also
 minimize to tray when closing" is explicitly enabled.
 
-For the tray tooltip, Thunderbird's own native `MailNotificationManager`
-independently writes to the same tray icon state, with its own generic
-(non-per-account) tooltip, sometimes several times in a row while folders
-are still loading at startup. Rather than guessing a delay to write after
-it, this add-on patches `MailNotificationManager._updateUnreadCount()`
-directly so the per-account tooltip is re-applied right after each of its
-native writes — cleanly undone on disable/uninstall/update.
+For the tray tooltip, Thunderbird's own `MailNotificationManager` writes its
+own count and generic tooltip to the same tray icon, asynchronously and
+sometimes several times in a row at startup. Rather than guessing a delay, the
+add-on wraps `MailNotificationManager._updateUnreadCount()` and re-applies its
+state right after each native write; the wrapper is removed on
+disable/uninstall/update. The red-dot icon itself is Thunderbird's built-in
+`IDI_MAILBIFF` resource, shown whenever the count is greater than zero.
 
-**Thunderbird 159 compatibility:** in TB 159,
-`nsIMessengerOSIntegration.updateUnreadCount()` gained a mandatory third
-parameter (`imgIContainer badgeImgContainer`). This add-on detects the
-supported signature at runtime (3-argument on TB 159+, 2-argument on
-TB 154–158), so a single build works across both. Note that the badge image
-parameter itself is irrelevant to the Windows tray icon: the red-dot badge
-is Thunderbird's own built-in `IDI_MAILBIFF` resource icon, applied by the
-native code whenever the unread count passed to `updateUnreadCount()` is
-greater than zero.
+The Windows taskbar overlay badge is repainted with the same count through
+Thunderbird's own `WinUnreadBadge` module, honoring `mail.biff.show_badge`.
 
-**What changed natively in TB 159:** on Windows, Thunderbird's own unread
-badge moved from the tray icon to a taskbar *overlay* — it is now drawn by
-the new `SystemTrayBadgeManager.sys.mjs` module through
-`WinUnreadBadge.sys.mjs` (`nsITaskbarOverlayIconController.setOverlayIcon()`),
-and `MailNotificationManager` no longer calls the tray's
-`updateUnreadCount()` on Windows at all. That makes this add-on the sole
-writer of the tray icon's unread state on TB 159+. The native taskbar
-overlay, however, is still fed by Thunderbird's own internal unread count,
-which can get stuck and disagree with the count this add-on computes.
-
-**Taskbar badge sync:** to keep the two indicators consistent, every state
-push (and every re-assert after a native write) also repaints the taskbar
-overlay through Thunderbird's own `WinUnreadBadge` module — on TB 159+ with
-the same `SystemTrayBadgeManager` badge image the native code uses, on
-TB 154–158 with that module's own built-in badge rendering. The native
-`mail.biff.show_badge` pref is honored, and if the badge renderer module is
-ever unavailable the overlay is left untouched rather than cleared. Redundant
-pushes (same total and tooltip as the previous one) are skipped before they
-can trigger another tray/overlay repaint, and the per-account unread walk
-queries folders in parallel, tolerating a folder whose info momentarily
-cannot be read (counted as 0 until the next folder-info event).
+One build covers Thunderbird 154–158 and 159+, where the native signatures
+differ: XPConnect ignores the extra argument on older versions, and the badge
+module's parameter count tells whether it needs a badge image.
 
 ## Author
 

@@ -1,8 +1,6 @@
 /**
- * Options page logic for MinimizeToTray Restore.
- * Loads and persists the tray preferences via storage.local, and pushes
- * them to the Experiment API so the native mail.closeToTray prefs stay
- * in sync immediately (not just at next startup).
+ * Options page of MinimizeToTray Restore. It only reads and writes
+ * storage.local; the background script reacts to the changes.
  */
 
 /**
@@ -11,19 +9,19 @@
  * nodes (and the document title) with the matching localized string.
  */
 function localizePage() {
-  document.title = document.title.replace(
-    /__MSG_(\w+)__/g,
-    (_, key) => browser.i18n.getMessage(key)
-  );
+  const localize = text =>
+    text.replace(/__MSG_(\w+)__/g, (_, key) => browser.i18n.getMessage(key));
+
+  document.documentElement.lang = browser.i18n.getUILanguage();
+  // Right-to-left for Arabic and Urdu.
+  document.documentElement.dir = browser.i18n.getMessage("@@bidi_dir");
+  document.title = localize(document.title);
 
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   let node;
   while ((node = walker.nextNode())) {
     if (node.nodeValue.includes("__MSG_")) {
-      node.nodeValue = node.nodeValue.replace(
-        /__MSG_(\w+)__/g,
-        (_, key) => browser.i18n.getMessage(key)
-      );
+      node.nodeValue = localize(node.nodeValue);
     }
   }
 }
@@ -34,43 +32,36 @@ const DEFAULTS = {
   startMinimized: false,
   enableCloseToTray: false,
   showTooltip: true,
+  countInboxOnly: false,
 };
 
-const startMinimizedCheckbox = document.getElementById("startMinimized");
-const enableCloseToTrayCheckbox = document.getElementById("enableCloseToTray");
-const showTooltipCheckbox = document.getElementById("showTooltip");
+const checkboxes = Object.keys(DEFAULTS).map(key =>
+  document.getElementById(key)
+);
 
-const settings = await browser.storage.local.get(DEFAULTS);
-startMinimizedCheckbox.checked = settings.startMinimized;
-enableCloseToTrayCheckbox.checked = settings.enableCloseToTray;
-showTooltipCheckbox.checked = settings.showTooltip;
-
-async function pushSettings() {
-  const current = await browser.storage.local.get(DEFAULTS);
-  await browser.MinimizeToTray.syncTraySettings(
-    current.startMinimized,
-    current.enableCloseToTray
-  );
+for (const checkbox of checkboxes) {
+  checkbox.addEventListener("change", () => {
+    browser.storage.local
+      .set({ [checkbox.id]: checkbox.checked })
+      .catch(console.error);
+  });
 }
 
-startMinimizedCheckbox.addEventListener("change", async () => {
-  await browser.storage.local.set({
-    startMinimized: startMinimizedCheckbox.checked,
-  });
-  await pushSettings();
-});
+async function showSettings() {
+  const settings = await browser.storage.local.get(DEFAULTS);
+  for (const checkbox of checkboxes) {
+    checkbox.checked = settings[checkbox.id];
+  }
+}
 
-enableCloseToTrayCheckbox.addEventListener("change", async () => {
-  await browser.storage.local.set({
-    enableCloseToTray: enableCloseToTrayCheckbox.checked,
-  });
-  await pushSettings();
-});
+// The background may fill in settings while this page is open (first run).
+browser.storage.onChanged.addListener(showSettings);
+await showSettings();
 
-showTooltipCheckbox.addEventListener("change", async () => {
-  await browser.storage.local.set({
-    showTooltip: showTooltipCheckbox.checked,
-  });
-  // Take effect right away instead of waiting for the next folder change.
-  await browser.runtime.sendMessage({ type: "showTooltipChanged" });
-});
+const { os } = await browser.runtime.getPlatformInfo();
+if (os !== "win") {
+  document.getElementById("windowsOnly").hidden = false;
+  for (const checkbox of checkboxes) {
+    checkbox.disabled = true;
+  }
+}

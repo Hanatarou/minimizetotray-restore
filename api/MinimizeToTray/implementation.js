@@ -4,16 +4,14 @@ const { ExtensionCommon } = ChromeUtils.importESModule(
 const { AddonManager } = ChromeUtils.importESModule(
   "resource://gre/modules/AddonManager.sys.mjs"
 );
-const { setTimeout } = ChromeUtils.importESModule(
+const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs"
 );
-// `Services`, `Cc`, `Ci` and `Cr` are already available as globals in this
+// `Services`, `Cc` and `Ci` are already available as globals in this
 // privileged scope. Services.jsm / Services.sys.mjs was removed upstream —
 // importing it manually throws and silently breaks the whole script.
 // `setTimeout` is NOT a global here either (unlike in a WebExtension
-// background page) — calling it unimported throws ReferenceError, silently
-// swallowed inside an observer callback, which is why the delayed re-apply
-// below never actually ran until this was fixed.
+// background page).
 
 const ADDON_ID = "minimizetotray-restore@hanatarou.github.io";
 
@@ -22,308 +20,183 @@ const START_IN_TRAY_PREF = "mail.closeToTray.startInTray";
 const WINDOW_TYPE_MAIL_3PANE = "mail:3pane";
 const LOG_PREFIX = "MINIMIZETOTRAY-RESTORE:";
 
-// --- nsIMessengerOSIntegration compatibility layer ---------------------
+// Pending timers, so onShutdown() can cancel them all.
+const pendingTimers = new Set();
+
+function later(fn, ms) {
+  const id = setTimeout(() => {
+    pendingTimers.delete(id);
+    fn();
+  }, ms);
+  pendingTimers.add(id);
+  return () => {
+    clearTimeout(id);
+    pendingTimers.delete(id);
+  };
+}
+
+// --- Native tray icon ---------------------------------------------------
 //
-// The signature of nsIMessengerOSIntegration.updateUnreadCount() changed in
-// Thunderbird 159 (mailnews/base/public/nsIMessengerOSIntegration.idl):
+// nsIMessengerOSIntegration.updateUnreadCount() takes 2 parameters on
+// Thunderbird 154-158 and 3 on 159+ (a new imgIContainer, which the Windows
+// implementation ignores). One 3-argument call serves both: XPConnect only
+// rejects calls with TOO FEW arguments and ignores extra ones, so no
+// signature detection is needed.
 //
-//   TB 154-158:  updateUnreadCount(unreadCount, unreadTooltip)
-//   TB 159+:     updateUnreadCount(unreadCount, unreadTooltip, badgeImgContainer)
-//
-// badgeImgContainer (an imgIContainer) is a mandatory IDL parameter, so on
-// TB 159+ a 2-argument call throws NS_ERROR_XPC_NOT_ENOUGH_ARGS — and on
-// TB 154-158 a 3-argument call throws NS_ERROR_XPC_TOO_MANY_ARGS. Either
-// failure was silent here (swallowed by the callers' try/catch), which is
-// why the tray unread badge (red dot) and the per-account tooltip stopped
-// working after Thunderbird 159: the native code only swaps the tray icon
-// to its "new mail" variant (IDI_MAILBIFF) when sUnreadCount — which only
-// updateUnreadCount() sets — is greater than zero.
-//
-// The Windows implementation ignores badgeImgContainer (see the comment on
-// nsMessengerWinIntegration::UpdateUnreadCount in
-// mailnews/base/src/nsMessengerWinIntegration.cpp — the red dot comes from
-// a pre-built resource icon, not from this image), so passing `null` is
-// correct and matches what Thunderbird's own MailNotificationManager does
-// when its badge renderer can't produce an image.
-//
-// We detect which arity the running Thunderbird supports on the first call
-// and remember it, so one build works on TB 154-158 AND TB 159+.
+// The red-dot icon comes from the native code itself (IDI_MAILBIFF), shown
+// whenever the count passed here is greater than zero.
 
 let osIntegrationService = null;
-// null = not detected yet; true = 3-arg (TB 159+); false = 2-arg (TB 154-158).
-let osIntegrationTakesBadgeImage = null;
 
+// nsIMessengerWindowsIntegration extends nsIMessengerOSIntegration, so this
+// one object serves both hideWindow() and updateUnreadCount().
 function getOsIntegration() {
   if (!osIntegrationService) {
     osIntegrationService = Cc[
       "@mozilla.org/messenger/osintegration;1"
-    ].getService(Ci.nsIMessengerOSIntegration);
+    ].getService(Ci.nsIMessengerWindowsIntegration);
   }
   return osIntegrationService;
 }
 
-/**
- * Push an unread count + tooltip to the tray icon, transparently handling
- * both the TB ≤ 158 (2-parameter) and TB 159+ (3-parameter) signatures of
- * nsIMessengerOSIntegration.updateUnreadCount().
- *
- * @param {number} unreadCount
- * @param {string} tooltip
- */
 function pushUnreadCountToTray(unreadCount, tooltip) {
-  const osIntegration = getOsIntegration();
-
-  if (osIntegrationTakesBadgeImage !== false) {
-    try {
-      // TB 159+ signature. The image itself is irrelevant on Windows (the
-      // native tray code ignores it), so null is fine.
-      osIntegration.updateUnreadCount(unreadCount, tooltip, null);
-      if (osIntegrationTakesBadgeImage === null) {
-        console.info(
-          LOG_PREFIX,
-          "updateUnreadCount() accepted the 3-argument (TB 159+) signature."
-        );
-      }
-      osIntegrationTakesBadgeImage = true;
-      return;
-    } catch (ex) {
-      // Only the "too many arguments" error means we're on TB ≤ 158 and
-      // must fall back to the legacy 2-argument form. Anything else is a
-      // real failure and should surface to the caller.
-      if (ex.result !== Cr.NS_ERROR_XPC_TOO_MANY_ARGS) {
-        throw ex;
-      }
-      osIntegrationTakesBadgeImage = false;
-      console.info(
-        LOG_PREFIX,
-        "updateUnreadCount() rejected the 3-argument form — using the legacy 2-argument signature (TB ≤ 158)."
-      );
-    }
-  }
-
-  // Legacy TB 154-158 signature.
-  osIntegration.updateUnreadCount(unreadCount, tooltip);
+  getOsIntegration().updateUnreadCount(unreadCount, tooltip, null);
 }
 
 // --- Windows taskbar overlay badge sync --------------------------------
 //
-// Since Thunderbird 159, on Windows, the native unread badge is drawn on
-// the *taskbar* icon (nsITaskbarOverlayIconController.setOverlayIcon(),
-// driven by mailnews/base/src/WinUnreadBadge.sys.mjs, with the numeric red
-// badge image rendered by the new SystemTrayBadgeManager.sys.mjs) — and
-// MailNotificationManager no longer writes the tray icon at all on Windows,
-// which makes THIS add-on the sole writer of the tray's unread state.
+// Thunderbird also draws an unread badge on the *taskbar* icon, through
+// mailnews/base/src/WinUnreadBadge.sys.mjs, fed by its own internal count.
+// To keep it consistent with the tray, every push (and every re-assert after
+// a native write) repaints the overlay through that same module.
 //
-// The native taskbar badge is still fed by Thunderbird's own internal
-// unread count, which has been observed to get stuck and disagree with the
-// count this add-on computes. To keep both indicators consistent, every
-// push from the WebExtension side (and every re-assert after a native
-// write) also repaints the taskbar overlay through Thunderbird's own
-// WinUnreadBadge module — so the badge image, sizing and DPI handling stay
-// pixel-identical to the native one, with zero drawing code duplicated
-// here. WinUnreadBadge exists on every supported version (TB 154+); its
-// 3-argument form (which takes the badge imgIContainer, TB 159+) is
-// detected at runtime exactly like the tray call above, falling back to
-// the 2-argument form (which renders its own badge internally) on TB
-// 154-158.
+// WinUnreadBadge is a plain JS object, so its signature is read from the
+// function itself: 2 parameters (TB 154-158, draws its own badge) or 3
+// (TB 159+, needs the image from SystemTrayBadgeManager).
 
 const SHOW_BADGE_PREF = "mail.biff.show_badge";
+const BADGE_PAINT_TIMEOUT_MS = 5000;
 
-let winUnreadBadgeModule = null;
-// null = not detected yet; true = 3-arg (TB 159+); false = 2-arg (TB ≤ 158).
-let winUnreadBadgeTakesImage = null;
 // The overlay state we last painted, so identical repaints are skipped.
-let lastTaskbarBadge = null; // { unreadCount, tooltip, showBadge }
+let lastTaskbarBadge = null; // { unreadCount, tooltip }
+// Paints run one at a time, in call order: painting is asynchronous, and two
+// overlapping paints could otherwise finish out of order.
+let badgeQueue = Promise.resolve();
+// The paint waiting for its turn; a newer request replaces it.
+let nextPaint = null; // { unreadCount, tooltip, force }
 
-function getWinUnreadBadge() {
-  if (winUnreadBadgeModule === null) {
-    try {
-      winUnreadBadgeModule = ChromeUtils.importESModule(
-        "resource:///modules/WinUnreadBadge.sys.mjs"
-      ).WinUnreadBadge;
-    } catch (ex) {
-      winUnreadBadgeModule = false;
-      console.error(
-        LOG_PREFIX,
-        "WinUnreadBadge.sys.mjs could not be imported — taskbar badge sync disabled.",
-        ex
-      );
-    }
-  }
-  return winUnreadBadgeModule || null;
-}
-
-// SystemTrayBadgeManager only exists on TB 159+; on older versions the
-// legacy 2-argument WinUnreadBadge call renders its own badge internally.
-let systemTrayBadgeManager = null; // false = not available (TB ≤ 158).
-function getBadgeImage(unreadCount) {
-  if (systemTrayBadgeManager === null) {
-    try {
-      systemTrayBadgeManager = ChromeUtils.importESModule(
-        "resource:///modules/SystemTrayBadgeManager.sys.mjs"
-      ).SystemTrayBadgeManager;
-    } catch (ex) {
-      systemTrayBadgeManager = false;
-    }
-  }
-  if (!systemTrayBadgeManager) {
-    return null;
-  }
+function importOrNull(url, name) {
   try {
-    return systemTrayBadgeManager.getBadge(unreadCount);
+    return ChromeUtils.importESModule(url)[name] ?? null;
   } catch (ex) {
-    console.error(
-      LOG_PREFIX,
-      "SystemTrayBadgeManager.getBadge() failed — clearing/skipping the taskbar overlay image.",
-      ex
-    );
     return null;
   }
 }
 
-// Whether this Thunderbird is 159 or later (major version check, cached).
-// TB 159+ is where the 3-argument WinUnreadBadge call (external badge image)
-// and SystemTrayBadgeManager exist; on TB 154-158 the legacy 2-argument call
-// renders its own badge internally, so a missing SystemTrayBadgeManager
-// there is normal — not a "renderer unavailable" condition.
-let isTB159Plus = null;
-function getIsTB159Plus() {
-  if (isTB159Plus === null) {
-    const major = parseInt(Services.appinfo.version.split(".")[0], 10);
-    isTB159Plus = Number.isFinite(major) && major >= 159;
-  }
-  return isTB159Plus;
-}
-
-/**
- * Repaint the Windows taskbar overlay badge with our own unread count and
- * tooltip, so the taskbar icon can't disagree with the tray icon.
- *
- * Honors Thunderbird's native mail.biff.show_badge pref (the same gate the
- * native taskbar path uses): with the pref off, the overlay is cleared.
- *
- * @param {number} unreadCount
- * @param {string} tooltip
- * @param {boolean} [force] - Skip the "state unchanged" dedupe. Used by the
- *   MailNotificationManager hook, which runs right after Thunderbird's own
- *   badge write: even when the state we want looks identical to what we
- *   pushed last time, the native write in between may have clobbered the
- *   overlay (its own count and generic tooltip), so it must be repainted.
- */
-async function pushBadgeToTaskbar(unreadCount, tooltip, force = false) {
-  // Mirror the native behavior for mail.biff.show_badge (on TB ≤ 158 the
-  // native caller zeroed the count before WinUnreadBadge; on TB 159+
-  // WinUnreadBadge checks the pref itself — doing it here covers both).
+async function paintTaskbarBadge(unreadCount, tooltip, force) {
   const showBadge = Services.prefs.getBoolPref(SHOW_BADGE_PREF, true);
-  const effectiveCount = showBadge ? Math.max(unreadCount, 0) : 0;
-  const effectiveTooltip = effectiveCount > 0 ? tooltip : "";
+  const count = showBadge ? unreadCount : 0;
+  const text = count > 0 ? tooltip : "";
 
   if (
     !force &&
-    lastTaskbarBadge &&
-    lastTaskbarBadge.unreadCount === effectiveCount &&
-    lastTaskbarBadge.tooltip === effectiveTooltip &&
-    lastTaskbarBadge.showBadge === showBadge
+    lastTaskbarBadge?.unreadCount === count &&
+    lastTaskbarBadge.tooltip === text
   ) {
     return;
   }
 
-  const winUnreadBadge = getWinUnreadBadge();
-  if (
-    !winUnreadBadge ||
-    typeof winUnreadBadge.updateUnreadCount !== "function"
-  ) {
+  const winUnreadBadge = importOrNull(
+    "resource:///modules/WinUnreadBadge.sys.mjs",
+    "WinUnreadBadge"
+  );
+  if (typeof winUnreadBadge?.updateUnreadCount !== "function") {
     return;
   }
 
+  let image = null;
+  if (count > 0 && winUnreadBadge.updateUnreadCount.length >= 3) {
+    image = importOrNull(
+      "resource:///modules/SystemTrayBadgeManager.sys.mjs",
+      "SystemTrayBadgeManager"
+    )?.getBadge(count);
+    if (!image) {
+      // Passing no image would CLEAR a badge the native code may have drawn
+      // correctly, so leave the overlay untouched instead.
+      return;
+    }
+  }
+
+  // The native method waits on a window timer, which never fires if that
+  // window closes meanwhile; the timeout keeps the queue from stalling.
+  let cancelTimeout;
   try {
-    if (winUnreadBadgeTakesImage !== false) {
-      // TB 159+ signature. The badge image comes from Thunderbird's own
-      // SystemTrayBadgeManager (same renderer the native badge uses).
-      const img = effectiveCount > 0 ? getBadgeImage(effectiveCount) : null;
-      if (
-        effectiveCount > 0 &&
-        img === null &&
-        systemTrayBadgeManager === false &&
-        getIsTB159Plus()
-      ) {
-        // The renderer module is unavailable on this TB 159+ build — leave
-        // the overlay untouched instead of passing null, which would CLEAR
-        // a badge the native code may have drawn correctly. On TB 154-158 a
-        // missing SystemTrayBadgeManager is normal (it doesn't exist there):
-        // the legacy 2-argument call below renders its own badge, so this
-        // guard is gated on the version and must not fire there — otherwise
-        // every positive-count push would be swallowed and the legacy
-        // fallback never reached.
-        return;
-      }
-      try {
-        // A null image with a positive count clears the overlay — the same
-        // thing the native code does when its own badge renderer can't
-        // produce an image (e.g. no window to draw in), so this mirrors
-        // native behavior.
-        await winUnreadBadge.updateUnreadCount(
-          effectiveCount,
-          effectiveTooltip,
-          img
-        );
-        if (winUnreadBadgeTakesImage === null) {
-          console.info(
-            LOG_PREFIX,
-            "WinUnreadBadge.updateUnreadCount() accepted the 3-argument (TB 159+) signature."
-          );
-        }
-        winUnreadBadgeTakesImage = true;
-      } catch (ex) {
-        // Only "too many arguments" means we're on TB ≤ 158 and must fall
-        // back to the legacy 2-argument form. Anything else is a real
-        // failure and is logged by the outer catch.
-        if (ex.result !== Cr.NS_ERROR_XPC_TOO_MANY_ARGS) {
-          throw ex;
-        }
-        winUnreadBadgeTakesImage = false;
-        console.info(
-          LOG_PREFIX,
-          "WinUnreadBadge.updateUnreadCount() rejected the 3-argument form — using the legacy 2-argument signature (TB ≤ 158)."
-        );
-      }
-    }
-    if (winUnreadBadgeTakesImage === false) {
-      // Legacy TB 154-158 signature: WinUnreadBadge draws its own badge.
-      await winUnreadBadge.updateUnreadCount(effectiveCount, effectiveTooltip);
-    }
-    lastTaskbarBadge = {
-      unreadCount: effectiveCount,
-      tooltip: effectiveTooltip,
-      showBadge,
-    };
-  } catch (ex) {
-    console.error(LOG_PREFIX, "Failed to update the taskbar badge.", ex);
+    await new Promise((resolve, reject) => {
+      cancelTimeout = later(
+        () => reject(new Error("Taskbar badge paint timed out.")),
+        BADGE_PAINT_TIMEOUT_MS
+      );
+      winUnreadBadge.updateUnreadCount(count, text, image).then(resolve, reject);
+    });
+  } finally {
+    cancelTimeout();
   }
+  lastTaskbarBadge = { unreadCount: count, tooltip: text };
+}
+
+/**
+ * Queue a repaint of the taskbar overlay badge. Honors the native
+ * mail.biff.show_badge pref.
+ *
+ * @param {number} unreadCount
+ * @param {string} tooltip
+ * @param {boolean} [force] - Repaint even if our own state didn't change,
+ *   because a native write may have clobbered the overlay in between.
+ */
+function pushBadgeToTaskbar(unreadCount, tooltip, force = false) {
+  const alreadyQueued = nextPaint !== null;
+  nextPaint = { unreadCount, tooltip, force: force || !!nextPaint?.force };
+  if (!alreadyQueued) {
+    badgeQueue = badgeQueue
+      .then(() => {
+        const paint = nextPaint;
+        nextPaint = null;
+        return paintTaskbarBadge(paint.unreadCount, paint.tooltip, paint.force);
+      })
+      .catch(ex =>
+        console.error(LOG_PREFIX, "Failed to update the taskbar badge.", ex)
+      );
+  }
+  return badgeQueue;
 }
 
 // --- Message pane layout workaround -----------------------------------
 //
-// Thunderbird has a bug (reproducible even with 100% native settings, no
-// add-on involved) where the split between the thread pane (message list)
-// and the message pane gets reset when the window is hidden to tray around
-// startup — presumably because the layout gets calculated/saved while the
-// window has no real (or zeroed) dimensions.
+// Thunderbird has a bug (reproducible even with 100% native settings) where
+// the split between the thread pane and the message pane gets reset when the
+// window is hidden to tray around startup.
 //
-// In the classic/wide layout, the draggable dimension is the *thread pane's*
-// explicit inline height (e.g. `#threadPane { height: 162px !important }`
-// in about3Pane's document) — the message pane simply fills whatever space
-// is left. This block snapshots that height whenever *we* hide the window
-// (while it's still in a normal, trustworthy state) and re-applies it live
-// on the next startup if it looks like it changed.
+// In the classic and wide layouts the splitter pins the thread pane with an
+// inline height. We snapshot that height while the window is in a trustworthy
+// state, and re-apply it once per window and session, after the window is
+// visible and its layout has settled. In the vertical layout the splitter
+// works on widths, and this workaround stays out of the way.
+//
+// Thunderbird writes the XUL store only when the user actually drags the
+// splitter. The snapshot records the stored value, so a snapshot that is
+// older than the user's last drag (e.g. after a crash) is never re-applied.
 const THREAD_PANE_ID = "threadPane";
 const PANE_SNAPSHOT_PREF = "extensions.minimizetotray-restore.paneSnapshot";
+const PANE_LAYOUT_PREF = "mail.pane_config.dynamic";
+const VERTICAL_LAYOUT = 2;
+const MESSENGER_URL = "chrome://messenger/content/messenger.xhtml";
+const PANE_POLL_MS = 500;
+const PANE_MAX_POLLS = 40;
 
-/**
- * @param {Window} win - A mail:3pane chrome window.
- * @returns {Element|null} The #threadPane element inside the currently
- *   selected about3Pane tab, or null if it can't be found.
- */
+// Windows whose pane has been checked this session / is being polled.
+const checkedPanes = new WeakSet();
+const pollingPanes = new WeakSet();
+
 function getThreadPaneElement(win) {
   try {
     return win?.gTabmail?.currentAbout3Pane?.document?.getElementById(
@@ -334,182 +207,179 @@ function getThreadPaneElement(win) {
   }
 }
 
+function currentLayout() {
+  return Services.prefs.getIntPref(PANE_LAYOUT_PREF, 0);
+}
+
+function storedPaneHeight() {
+  return String(
+    Services.xulStore.getValue(MESSENGER_URL, "messagepaneboxwrapper", "height")
+  );
+}
+
 /**
- * Snapshot the thread pane's current inline height, so it can be restored
- * later if Thunderbird's own tray-related code resets it.
- *
- * @param {Window} win
+ * @returns {?{height: string, layout: ?number, stored: ?string}} The saved
+ *   snapshot, only if it still applies to the current layout and no later
+ *   splitter drag has superseded it.
  */
+function readPaneSnapshot() {
+  const raw = Services.prefs.getStringPref(PANE_SNAPSHOT_PREF, "");
+  const layout = currentLayout();
+  if (!raw || layout === VERTICAL_LAYOUT) {
+    return null;
+  }
+  if (!raw.startsWith("{")) {
+    return { height: raw }; // Plain "162px" written by 1.3.x.
+  }
+  try {
+    const snapshot = JSON.parse(raw);
+    return snapshot.layout === layout && snapshot.stored === storedPaneHeight()
+      ? snapshot
+      : null;
+  } catch (ex) {
+    return null;
+  }
+}
+
 function captureMessagePaneState(win) {
   try {
-    const el = getThreadPaneElement(win);
-    const height = el?.style.height;
-    if (height) {
-      Services.prefs.setStringPref(PANE_SNAPSHOT_PREF, height);
-      console.info(LOG_PREFIX, "Captured thread pane height:", height);
+    // Until a window has been checked against the snapshot, its height may be
+    // the corrupted one, and must not overwrite the good value.
+    if (!checkedPanes.has(win) && readPaneSnapshot()) {
+      return;
     }
+    const layout = currentLayout();
+    const height = getThreadPaneElement(win)?.style.height;
+    if (!height || layout === VERTICAL_LAYOUT) {
+      return;
+    }
+    Services.prefs.setStringPref(
+      PANE_SNAPSHOT_PREF,
+      JSON.stringify({ height, layout, stored: storedPaneHeight() })
+    );
   } catch (ex) {
     console.error(LOG_PREFIX, "Failed to capture thread pane height.", ex);
   }
 }
 
 /**
- * Compare the current #threadPane height against the last known-good
- * snapshot, and re-apply it (live, with !important, matching how
- * Thunderbird itself sets it) where they differ.
+ * Wait until `win` is visible and its thread pane height has stopped changing,
+ * then restore the snapshot if it differs. The about:3pane document loads
+ * well after the window itself, hence the polling. A window that is hidden or
+ * minimized is left alone; it is polled again when it comes back.
  *
- * Checks EVERY open mail:3pane window, not just the most recent one.
- * Thunderbird persists the splitter size once, in the XUL store, keyed by
- * the messenger.xhtml document — one shared height across all mail windows
- * and tabs (see PaneLayout in pane-layout.mjs) — so the single-snapshot
- * model is correct by design, and every open window has to be checked:
- * with multiple windows the most recent one alone is not representative of
- * the state the others were restored with at startup.
+ * @param {Window} win
  */
-function restoreMessagePaneStateIfNeeded() {
-  const height = Services.prefs.getStringPref(PANE_SNAPSHOT_PREF, "");
-  if (!height) {
-    return; // Nothing captured yet.
+function schedulePaneRestore(win) {
+  if (checkedPanes.has(win) || pollingPanes.has(win)) {
+    return;
   }
+  pollingPanes.add(win);
 
-  let checked = 0;
-  let restored = 0;
-  for (const win of Services.wm.getEnumerator(WINDOW_TYPE_MAIL_3PANE)) {
+  let previous = null;
+  let polls = 0;
+  const poll = () => {
     try {
+      if (
+        win.closed ||
+        win.windowState === win.STATE_MINIMIZED ||
+        isAlreadyHiddenToTray(win)
+      ) {
+        pollingPanes.delete(win);
+        return;
+      }
       const el = getThreadPaneElement(win);
-      if (!el) {
-        // Window still loading (or no current 3-pane tab) — nothing to
-        // check in this one yet.
-        continue;
+      const height = el?.style.height;
+      if (height && height === previous) {
+        const snapshot = readPaneSnapshot();
+        if (snapshot && snapshot.height !== height) {
+          console.debug(LOG_PREFIX, "Restoring thread pane height:",
+            height, "->", snapshot.height);
+          el.style.setProperty("height", snapshot.height, "important");
+        }
+        checkedPanes.add(win);
+        pollingPanes.delete(win);
+        return;
       }
-      checked++;
-
-      if (el.style.height === height) {
-        continue; // Already matches, nothing to fix.
+      previous = height;
+      if (++polls < PANE_MAX_POLLS) {
+        later(poll, PANE_POLL_MS);
+      } else {
+        pollingPanes.delete(win);
       }
-
-      console.info(
-        LOG_PREFIX,
-        "Thread pane height looks wrong, restoring.",
-        "Was:",
-        el.style.height,
-        "Restoring to:",
-        height
-      );
-      el.style.setProperty("height", height, "important");
-      restored++;
     } catch (ex) {
-      console.error(
-        LOG_PREFIX,
-        "Failed to restore thread pane height.",
-        ex
-      );
+      pollingPanes.delete(win);
+      console.error(LOG_PREFIX, "Failed to restore thread pane height.", ex);
     }
-  }
-
-  if (checked === 0) {
-    console.info(
-      LOG_PREFIX,
-      "No loaded mail:3pane window with a #threadPane to check/restore yet."
-    );
-  } else if (restored > 0) {
-    console.info(
-      LOG_PREFIX,
-      `Restored thread pane height in ${restored} of ${checked} window(s).`
-    );
-  }
+  };
+  later(poll, PANE_POLL_MS);
 }
 
 /**
- * The last unread state pushed by the WebExtension side via
- * updateTrayTooltip(). Re-applied every time we hide the window, and right
- * after Thunderbird's own MailNotificationManager finishes its own badge
- * write (see installMailNotificationHook below) — both of which can
- * otherwise leave our custom per-account tooltip overwritten by its
- * generic one, or the taskbar badge showing a count other than ours.
+ * The last unread state pushed by the WebExtension side through
+ * updateTrayTooltip(), re-applied after hiding and after native writes.
  */
 let cachedTooltip = null;
 
 /**
- * Thunderbird's native MailNotificationManager
- * (mailnews/base/src/MailNotificationManager.sys.mjs) independently writes
- * to the same nsIMessengerOSIntegration.updateUnreadCount() we do — with
- * its own generic tooltip, no per-account breakdown — in reaction to
- * folder changes and to the Windows "TaskbarCreated" broadcast (relayed as
- * the "refresh-badge-tray" observer topic, renamed from
- * "windows-refresh-badge-tray" in TB 159). Confirmed via live API
- * tracing that it can do this several times in a row right at startup
- * while folders are still loading, each one able to silently overwrite our
- * own write. Guessing a fixed delay to write after it never proved
- * reliable, since its own update is async (it awaits
- * WinUnreadBadge.updateUnreadCount() first) with no fixed duration.
- *
- * Since TB 159 on Windows its write goes through WinUnreadBadge (the
- * taskbar overlay) and no longer touches the tray icon — but it still
- * lands *after* ours in those paths, with its own count and tooltip, so
- * both indicators can still be clobbered.
- *
- * Instead of guessing, this patches MailNotificationManager's own
- * _updateUnreadCount() method (a plain, non-private instance method) so our
- * state is re-applied immediately after every single one of its native
- * writes finishes — deterministically, with no timing assumption, no
- * matter how many times it runs or how long each run takes. Both the tray
- * icon and the taskbar overlay are re-asserted (the latter with force,
- * bypassing the dedupe, precisely because the native write in between may
- * have clobbered the overlay even when our own state didn't change).
+ * Thunderbird's MailNotificationManager writes its own count and generic
+ * tooltip to the same tray icon (and to the taskbar overlay), asynchronously
+ * and with no fixed duration, several times in a row at startup. So instead of
+ * guessing a delay, we wrap its _updateUnreadCount() method and re-apply our
+ * state right after each of its writes.
  */
-let mailNotificationHookInstalled = false;
 let mailNotificationManagerRef = null;
-let originalUpdateUnreadCount = null;
+let patchedUpdateUnreadCount = null;
+let hookActive = false;
+
+async function reassertUnreadState() {
+  if (!cachedTooltip) {
+    return;
+  }
+  try {
+    pushUnreadCountToTray(cachedTooltip.unreadCount, cachedTooltip.tooltip);
+  } catch (ex) {
+    console.error(LOG_PREFIX, "Failed to reapply tray state.", ex);
+  }
+  await pushBadgeToTaskbar(
+    cachedTooltip.unreadCount,
+    cachedTooltip.tooltip,
+    true
+  );
+}
+
 function installMailNotificationHook() {
-  if (mailNotificationHookInstalled) {
+  if (hookActive) {
     return;
   }
   try {
     const { MailNotificationManager } = ChromeUtils.importESModule(
       "resource:///modules/MailNotificationManager.sys.mjs"
     );
-    mailNotificationManagerRef = MailNotificationManager;
     // Guard against future Thunderbird refactors: if the method we patch is
-    // ever renamed or removed (e.g. turned into an ES private #method), fail
-    // visibly in the log and skip the hook instead of throwing here.
-    if (typeof MailNotificationManager._updateUnreadCount !== "function") {
+    // ever renamed or made private, say so and skip the hook.
+    const original = MailNotificationManager._updateUnreadCount;
+    if (typeof original !== "function") {
       console.error(
         LOG_PREFIX,
         "MailNotificationManager._updateUnreadCount() not found — internal API changed in this Thunderbird version; skipping the tooltip-reapply hook."
       );
       return;
     }
-    originalUpdateUnreadCount =
-      MailNotificationManager._updateUnreadCount.bind(MailNotificationManager);
-    MailNotificationManager._updateUnreadCount = async function (...args) {
-      const result = await originalUpdateUnreadCount(...args);
-      if (cachedTooltip) {
-        try {
-          pushUnreadCountToTray(
-            cachedTooltip.unreadCount,
-            cachedTooltip.tooltip
-          );
-          // force = the native write in between may have repainted the
-          // overlay with its own (possibly stuck) count and generic
-          // tooltip, even when our own state didn't change.
-          await pushBadgeToTaskbar(
-            cachedTooltip.unreadCount,
-            cachedTooltip.tooltip,
-            true
-          );
-          console.info(
-            LOG_PREFIX,
-            "Reapplied cached tray tooltip and taskbar badge right after MailNotificationManager's own write."
-          );
-        } catch (ex) {
-          console.error(LOG_PREFIX, "Failed to reapply badge state.", ex);
+    const patched = async function (...args) {
+      try {
+        return await original.apply(this, args);
+      } finally {
+        // Inert after uninstall, in case someone wrapped on top of us.
+        if (hookActive && patchedUpdateUnreadCount === patched) {
+          await reassertUnreadState();
         }
       }
-      return result;
     };
-    mailNotificationHookInstalled = true;
-    console.info(LOG_PREFIX, "Hooked MailNotificationManager._updateUnreadCount.");
+    MailNotificationManager._updateUnreadCount = patched;
+    mailNotificationManagerRef = MailNotificationManager;
+    patchedUpdateUnreadCount = patched;
+    hookActive = true;
   } catch (ex) {
     console.error(
       LOG_PREFIX,
@@ -520,63 +390,55 @@ function installMailNotificationHook() {
 }
 
 /**
- * Restore MailNotificationManager's original method, so this add-on leaves
- * no trace in another module's object once it's disabled/uninstalled/updated.
+ * Remove our patch and let Thunderbird repaint its own unread state.
  */
 function uninstallMailNotificationHook() {
-  if (!mailNotificationHookInstalled) {
+  if (!hookActive) {
     return;
   }
-  // Remove the patched method entirely so the prototype's original becomes
-  // active again — assigning the bound original back would leave an own
-  // property behind on the singleton (a subtle trace in another module's
-  // object).
-  delete mailNotificationManagerRef._updateUnreadCount;
-  mailNotificationHookInstalled = false;
+  hookActive = false;
+  const manager = mailNotificationManagerRef;
+  // Only delete the property if it is still ours. Deleting (instead of
+  // reassigning the original) leaves no own property on the singleton.
+  if (manager._updateUnreadCount === patchedUpdateUnreadCount) {
+    delete manager._updateUnreadCount;
+  }
   mailNotificationManagerRef = null;
-  originalUpdateUnreadCount = null;
+  patchedUpdateUnreadCount = null;
+  try {
+    Promise.resolve(manager._updateUnreadCount()).catch(() => {});
+  } catch (ex) {
+    console.debug(LOG_PREFIX, "Native unread refresh not possible.", ex);
+  }
 }
 
 /**
- * Current tray settings, as last pushed by the WebExtension side via
- * syncTraySettings(). Lives for the lifetime of the add-on process; there's
- * no need to persist it here since the WebExtension's own browser.storage
- * is the source of truth — this is just a cache for the shutdown handler.
+ * Current tray settings, as last pushed by syncTraySettings(). The source of
+ * truth is the WebExtension's browser.storage; this is a cache for the
+ * shutdown handler.
  */
 let traySettings = { startMinimized: false, enableCloseToTray: false };
-let shutdownHandlerRegistered = false;
 let shutdownObserver = null;
 
 /**
- * Register a one-time-per-session observer that runs right before
- * Thunderbird quits.
+ * Register an observer that runs right before Thunderbird quits.
  *
- * It always captures the current thread pane height first — the user may
- * have adjusted the splitter and then quit directly via the close (X)
- * button or File > Quit, without ever minimizing to tray again, in which
- * case hideWindowToTray()'s capture would otherwise never see that change.
- *
- * If the user wants "start minimized" without also wanting native Close to
- * Tray during normal use, mail.closeToTray is then also turned back on at
- * this point — so Thunderbird's own start-in-tray logic (which reads these
- * prefs once, very early at the next boot, long before this add-on gets a
- * chance to run) sees it as enabled and hides the window with zero flash.
- * syncTraySettings() turns it back off again once the add-on starts up in
- * that next session.
+ * It captures the thread pane height of the most recent window. Then, if the
+ * user wants "start minimized" without native Close to Tray during normal
+ * use, it turns mail.closeToTray on, so Thunderbird's own start-in-tray (which
+ * reads the prefs very early at the next boot) hides the window with no flash.
+ * syncTraySettings() turns it off again in that next session.
  */
 function registerShutdownHandler() {
-  if (shutdownHandlerRegistered) {
+  if (shutdownObserver) {
     return;
   }
-  shutdownHandlerRegistered = true;
-
   shutdownObserver = {
     observe() {
       const win = Services.wm.getMostRecentWindow(WINDOW_TYPE_MAIL_3PANE);
       if (win) {
         captureMessagePaneState(win);
       }
-
       if (traySettings.startMinimized && !traySettings.enableCloseToTray) {
         Services.prefs.setBoolPref(CLOSE_TO_TRAY_PREF, true);
       }
@@ -585,21 +447,75 @@ function registerShutdownHandler() {
   Services.obs.addObserver(shutdownObserver, "quit-application-granted");
 }
 
+// --- The user's own native prefs ---------------------------------------
+//
+// mail.closeToTray and mail.closeToTray.startInTray belong to Thunderbird and
+// have their own checkboxes in its settings. Their values from before this
+// add-on first touched them are saved here and put back on disable/uninstall.
+const BACKUP_PREF = "extensions.minimizetotray-restore.nativePrefsBackup";
+// Set once the originals are back, so that re-enabling saves them again.
+const RESTORED_PREF = "extensions.minimizetotray-restore.nativePrefsRestored";
+
+const userValue = pref =>
+  Services.prefs.prefHasUserValue(pref)
+    ? Services.prefs.getBoolPref(pref)
+    : null;
+
 /**
- * Reset every native pref this add-on may have touched, back to their
- * Thunderbird defaults (unset). Called when the add-on is disabled or
- * uninstalled, so nothing is left behind — e.g. mail.closeToTray staying
- * stuck "on" from the start-in-tray pref dance, with no add-on left
- * around to ever turn it back off.
+ * Save the native prefs, once.
+ *
+ * @param {boolean} firstRun - The add-on has no stored settings yet.
+ * @returns {?{startMinimized: boolean, enableCloseToTray: boolean}} On a first
+ *   run, the settings matching what the user had configured natively.
  */
-function resetNativeTrayPrefs() {
-  Services.prefs.clearUserPref(CLOSE_TO_TRAY_PREF);
-  Services.prefs.clearUserPref(START_IN_TRAY_PREF);
+function backupNativePrefs(firstRun) {
+  if (Services.prefs.prefHasUserValue(BACKUP_PREF)) {
+    return null;
+  }
+  // Otherwise this is an upgrade from 1.3.x, where the current values are the
+  // add-on's own writes and the originals are already lost: save "default".
+  const trustworthy =
+    firstRun || Services.prefs.getBoolPref(RESTORED_PREF, false);
+  const backup = {
+    closeToTray: trustworthy ? userValue(CLOSE_TO_TRAY_PREF) : null,
+    startInTray: trustworthy ? userValue(START_IN_TRAY_PREF) : null,
+  };
+  Services.prefs.setStringPref(BACKUP_PREF, JSON.stringify(backup));
+  Services.prefs.clearUserPref(RESTORED_PREF);
+
+  if (!firstRun) {
+    return null;
+  }
+  const enableCloseToTray = backup.closeToTray === true;
+  return {
+    startMinimized: enableCloseToTray && backup.startInTray === true,
+    enableCloseToTray,
+  };
+}
+
+function restoreNativeTrayPrefs() {
+  if (!Services.prefs.prefHasUserValue(BACKUP_PREF)) {
+    return;
+  }
+  let backup = {};
+  try {
+    backup = JSON.parse(Services.prefs.getStringPref(BACKUP_PREF));
+  } catch (ex) {
+    console.error(LOG_PREFIX, "Unreadable pref backup, using defaults.", ex);
+  }
+  for (const [pref, value] of [
+    [CLOSE_TO_TRAY_PREF, backup.closeToTray],
+    [START_IN_TRAY_PREF, backup.startInTray],
+  ]) {
+    if (typeof value === "boolean") {
+      Services.prefs.setBoolPref(pref, value);
+    } else {
+      Services.prefs.clearUserPref(pref);
+    }
+  }
+  Services.prefs.clearUserPref(BACKUP_PREF);
   Services.prefs.clearUserPref(PANE_SNAPSHOT_PREF);
-  console.info(
-    LOG_PREFIX,
-    "Add-on disabled or uninstalled — reset native tray prefs to defaults."
-  );
+  Services.prefs.setBoolPref(RESTORED_PREF, true);
 }
 
 /**
@@ -610,12 +526,12 @@ function resetNativeTrayPrefs() {
 const addonLifecycleListener = {
   onDisabling(addon) {
     if (addon.id === ADDON_ID) {
-      resetNativeTrayPrefs();
+      restoreNativeTrayPrefs();
     }
   },
   onUninstalling(addon) {
     if (addon.id === ADDON_ID) {
-      resetNativeTrayPrefs();
+      restoreNativeTrayPrefs();
     }
   },
 };
@@ -643,20 +559,12 @@ function hideWindowToTray(win) {
   captureMessagePaneState(win);
   try {
     const baseWindow = win.docShell.treeOwner.QueryInterface(Ci.nsIBaseWindow);
-    const osIntegration = Cc["@mozilla.org/messenger/osintegration;1"].getService(
-      Ci.nsIMessengerWindowsIntegration
-    );
-    osIntegration.hideWindow(baseWindow);
-    console.info(LOG_PREFIX, "Window hidden to tray.");
+    getOsIntegration().hideWindow(baseWindow);
+    console.debug(LOG_PREFIX, "Window hidden to tray.");
 
-    // hideWindow() appears to (re)create the tray icon with the default
-    // "Thunderbird" tooltip, wiping out whatever custom tooltip we'd set —
-    // reassert it right away instead of waiting for the next folder change.
+    // Make sure a newly created tray icon carries our state.
     if (cachedTooltip) {
       pushUnreadCountToTray(cachedTooltip.unreadCount, cachedTooltip.tooltip);
-      console.info(LOG_PREFIX, "Reapplied cached tooltip after hiding.");
-    } else {
-      console.info(LOG_PREFIX, "No cached tooltip yet to reapply.");
     }
   } catch (ex) {
     console.error(LOG_PREFIX, "Failed to hide window to tray.", ex);
@@ -685,25 +593,13 @@ function watchWindow(win) {
 
   const handlers = {
     onSizeModeChange: () => {
-      if (win.windowState === win.STATE_MINIMIZED) {
-        if (isAlreadyHiddenToTray(win)) {
-          console.info(
-            LOG_PREFIX,
-            "Already hidden — skipping redundant sizemodechange hide."
-          );
-          return;
-        }
-        console.info(LOG_PREFIX, "Minimize detected, hiding window.");
+      if (win.windowState !== win.STATE_MINIMIZED) {
+        schedulePaneRestore(win);
+      } else if (!isAlreadyHiddenToTray(win)) {
         hideWindowToTray(win);
       }
     },
-    // Capture the pane height whenever the window is about to close — this
-    // fires synchronously on the window itself (unlike quit-application-
-    // granted, which may arrive after the extension's own context has
-    // already started tearing down), and fires whether the window ends up
-    // actually closing or being redirected to the tray by native
-    // Close to Tray (preventDefault() elsewhere doesn't stop this listener
-    // from running).
+    // Fires whether the window really closes or native Close to Tray keeps it.
     onClose: () => {
       captureMessagePaneState(win);
     },
@@ -712,6 +608,14 @@ function watchWindow(win) {
   watchedWindows.set(win, handlers);
   win.addEventListener("sizemodechange", handlers.onSizeModeChange);
   win.addEventListener("close", handlers.onClose);
+  schedulePaneRestore(win);
+}
+
+function isMail3Pane(win) {
+  return (
+    win.document?.documentElement?.getAttribute("windowtype") ===
+    WINDOW_TYPE_MAIL_3PANE
+  );
 }
 
 /**
@@ -730,33 +634,56 @@ function unwatchAllWindows() {
   }
 }
 
-/** The "domwindowopened" observer added by watchAllWindows() — kept in a
- * module variable so onShutdown() can remove it again. */
+// Sent by the native code when windows come back from the tray; renamed in
+// Thunderbird 159.
+const TRAY_RESTORE_TOPICS = ["refresh-badge-tray", "windows-refresh-badge-tray"];
+
+/** Observers added by watchAllWindows(), removed again by onShutdown(). */
 let newWindowObserver = null;
+let trayRestoreObserver = null;
+// Set by onShutdown(), for "load" listeners still waiting to run.
+let disposed = false;
 
 /**
  * Start watching every currently open mail:3pane window, and any that open
  * afterwards, for minimize events.
  */
 function watchAllWindows() {
+  if (newWindowObserver) {
+    return;
+  }
+  disposed = false;
   for (const win of Services.wm.getEnumerator(WINDOW_TYPE_MAIL_3PANE)) {
     watchWindow(win);
   }
 
   newWindowObserver = {
-    observe(subject) {
-      const windowType =
-        subject.document?.documentElement?.getAttribute("windowtype");
-      if (windowType === WINDOW_TYPE_MAIL_3PANE) {
-        subject.addEventListener("load", () => watchWindow(subject), {
-          once: true,
-        });
-      }
+    observe(win) {
+      // At "domwindowopened" the window still holds about:blank, so its type
+      // is only known once it has loaded.
+      win.addEventListener(
+        "load",
+        () => {
+          if (!disposed && isMail3Pane(win)) {
+            watchWindow(win);
+          }
+        },
+        { once: true }
+      );
     },
   };
   Services.obs.addObserver(newWindowObserver, "domwindowopened");
 
-  console.info(LOG_PREFIX, "Observers installed.");
+  trayRestoreObserver = {
+    observe() {
+      for (const win of Services.wm.getEnumerator(WINDOW_TYPE_MAIL_3PANE)) {
+        schedulePaneRestore(win);
+      }
+    },
+  };
+  for (const topic of TRAY_RESTORE_TOPICS) {
+    Services.obs.addObserver(trayRestoreObserver, topic);
+  }
 }
 
 /**
@@ -799,47 +726,41 @@ function isAlreadyHiddenToTray(win) {
  * @param {Window} win
  */
 function hideOnStartup(win) {
-  if (win.document.readyState === "complete") {
-    if (isAlreadyHiddenToTray(win)) {
-      console.info(
-        LOG_PREFIX,
-        "Window already hidden (native start-in-tray got there first) — skipping redundant hide."
-      );
-      return;
-    }
-    hideWindowToTray(win);
-    return;
-  }
-
   let done = false;
   const hideOnce = () => {
-    if (done) {
+    if (done || disposed || !isMail3Pane(win)) {
       return;
     }
     done = true;
-    if (isAlreadyHiddenToTray(win)) {
-      console.info(
-        LOG_PREFIX,
-        "Window already hidden (native start-in-tray got there first) — skipping redundant hide."
-      );
-      return;
+    // Native start-in-tray may have got there first, and a second hideWindow()
+    // call disrupts the persisted pane layout.
+    if (!isAlreadyHiddenToTray(win)) {
+      hideWindowToTray(win);
     }
-    hideWindowToTray(win);
   };
 
+  if (win.document.readyState === "complete" && isMail3Pane(win)) {
+    hideOnce();
+    return;
+  }
   win.addEventListener("MozBeforeInitialXULLayout", hideOnce, { once: true });
   win.addEventListener("load", hideOnce, { once: true }); // safety net
 }
 
-/** The one-shot "domwindowopened" observer from watchStartup() — kept in a
- * module variable so onShutdown() can remove it if it never fired. */
+/** The "domwindowopened" observer from watchStartup(), removed once the main
+ * window shows up, or by onShutdown(). */
 let startupWindowObserver = null;
 
+function removeStartupObserver() {
+  if (startupWindowObserver) {
+    Services.obs.removeObserver(startupWindowObserver, "domwindowopened");
+    startupWindowObserver = null;
+  }
+}
+
 /**
- * Hide the main window to the tray at startup: the current mail:3pane
- * window if one already exists, or the next one to open otherwise (the
- * background script may run before or after the window is created,
- * depending on startup timing).
+ * Hide the main window to the tray at startup: the mail:3pane windows already
+ * open, or else the first one to open.
  */
 function watchStartup() {
   const alreadyOpen = [...Services.wm.getEnumerator(WINDOW_TYPE_MAIL_3PANE)];
@@ -847,16 +768,21 @@ function watchStartup() {
     alreadyOpen.forEach(hideOnStartup);
     return;
   }
+  if (startupWindowObserver) {
+    return;
+  }
 
   startupWindowObserver = {
-    observe(subject) {
-      const windowType =
-        subject.document?.documentElement?.getAttribute("windowtype");
-      if (windowType === WINDOW_TYPE_MAIL_3PANE) {
-        Services.obs.removeObserver(startupWindowObserver, "domwindowopened");
-        startupWindowObserver = null;
-        hideOnStartup(subject);
-      }
+    observe(win) {
+      // The window type is not known yet (see watchAllWindows).
+      const onReady = () => {
+        if (startupWindowObserver && isMail3Pane(win)) {
+          removeStartupObserver();
+          hideOnStartup(win);
+        }
+      };
+      win.addEventListener("MozBeforeInitialXULLayout", onReady, { once: true });
+      win.addEventListener("load", onReady, { once: true });
     },
   };
   Services.obs.addObserver(startupWindowObserver, "domwindowopened");
@@ -864,73 +790,62 @@ function watchStartup() {
 
 var MinimizeToTray = class extends ExtensionCommon.ExtensionAPI {
   getAPI() {
+    const { extension } = this;
     return {
       MinimizeToTray: {
+        async initNativePrefs(firstRun) {
+          registerAddonLifecycleListener();
+          return backupNativePrefs(firstRun);
+        },
         async watch() {
           watchAllWindows();
         },
         async startMinimized() {
-          watchStartup();
+          // Only when Thunderbird itself is starting: installing, enabling or
+          // updating the add-on must not make the window vanish.
+          if (extension.startupReason === "APP_STARTUP") {
+            watchStartup();
+          }
         },
         async syncTraySettings(startMinimized, enableCloseToTray) {
           traySettings = { startMinimized, enableCloseToTray };
           registerShutdownHandler();
-          registerAddonLifecycleListener();
           installMailNotificationHook();
 
-          if (enableCloseToTray) {
-            // The user wants native Close to Tray to actually engage during
-            // normal use too — leave it on persistently.
-            Services.prefs.setBoolPref(CLOSE_TO_TRAY_PREF, true);
-          } else {
-            // Only needed momentarily at boot (handled by the shutdown
-            // handler above); keep it off while running so the close (X)
-            // button behaves normally.
-            Services.prefs.setBoolPref(CLOSE_TO_TRAY_PREF, false);
-          }
+          // Off while running unless explicitly wanted, so that the close (X)
+          // button behaves normally (see registerShutdownHandler).
+          Services.prefs.setBoolPref(CLOSE_TO_TRAY_PREF, enableCloseToTray);
           Services.prefs.setBoolPref(START_IN_TRAY_PREF, startMinimized);
-
-          console.info(LOG_PREFIX, "Tray settings synced:", {
-            startMinimized,
-            enableCloseToTray,
-          });
-        },
-        async restoreMessagePaneStateIfNeeded() {
-          restoreMessagePaneStateIfNeeded();
         },
         async updateTrayTooltip(unreadCount, tooltip) {
-          cachedTooltip = { unreadCount, tooltip };
+          const count = Math.max(0, unreadCount);
+          cachedTooltip = { unreadCount: count, tooltip };
+          let ok = true;
           try {
-            pushUnreadCountToTray(unreadCount, tooltip);
-            console.info(
-              LOG_PREFIX,
-              `updateUnreadCount() called natively with count=${unreadCount}.`
-            );
+            pushUnreadCountToTray(count, tooltip);
           } catch (ex) {
+            ok = false;
             console.error(LOG_PREFIX, "Failed to update tray tooltip.", ex);
           }
-          // Keep the Windows taskbar overlay badge in sync with the same
-          // count (fire-and-forget: it does its own error handling and
-          // must never make the tray push above look failed).
-          pushBadgeToTaskbar(unreadCount, tooltip);
+          // Not awaited: it handles its own errors.
+          pushBadgeToTaskbar(count, tooltip);
+          return ok;
         },
       },
     };
   }
 
   /**
-   * Called when this add-on is shutting down, whether because Thunderbird
-   * itself is quitting, or because the add-on is being disabled, updated,
-   * or uninstalled — isAppShutdown only distinguishes the first case from
-   * the rest. Actual pref cleanup for disable/uninstall (as opposed to a
-   * plain update, which should keep the user's settings) already happened
-   * in addonLifecycleListener above; this just removes the listeners this
-   * script registered, so they don't linger after its scope is gone.
+   * Called when Thunderbird quits (isAppShutdown), or when the add-on is
+   * disabled, updated or uninstalled. In the latter cases, remove everything
+   * this script registered. Native prefs are restored separately, by
+   * addonLifecycleListener, because an update must keep the user's settings.
    */
   onShutdown(isAppShutdown) {
     if (isAppShutdown) {
       return;
     }
+    disposed = true;
     if (addonListenerRegistered) {
       AddonManager.removeAddonListener(addonLifecycleListener);
       addonListenerRegistered = false;
@@ -938,17 +853,23 @@ var MinimizeToTray = class extends ExtensionCommon.ExtensionAPI {
     if (shutdownObserver) {
       Services.obs.removeObserver(shutdownObserver, "quit-application-granted");
       shutdownObserver = null;
-      shutdownHandlerRegistered = false;
     }
     if (newWindowObserver) {
       Services.obs.removeObserver(newWindowObserver, "domwindowopened");
       newWindowObserver = null;
     }
-    if (startupWindowObserver) {
-      Services.obs.removeObserver(startupWindowObserver, "domwindowopened");
-      startupWindowObserver = null;
+    if (trayRestoreObserver) {
+      for (const topic of TRAY_RESTORE_TOPICS) {
+        Services.obs.removeObserver(trayRestoreObserver, topic);
+      }
+      trayRestoreObserver = null;
     }
+    removeStartupObserver();
     uninstallMailNotificationHook();
     unwatchAllWindows();
+    pendingTimers.forEach(clearTimeout);
+    pendingTimers.clear();
+    // So that an updated version of this script is not served from cache.
+    Services.obs.notifyObservers(null, "startupcache-invalidate");
   }
 };

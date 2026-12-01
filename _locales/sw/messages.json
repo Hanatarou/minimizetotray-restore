@@ -36,7 +36,23 @@
     "description": "Checkbox label on the options page."
   },
   "optionsShowTooltipHint": {
-    "message": "Zima ili kuacha kidokezo cha aikoni ya tray kama chaguo-msingi la Thunderbird.",
+    "message": "Zima ili kuonyesha jina la programu pekee unapoelekeza kwenye aikoni ya trei.",
     "description": "Hint text under the show-tooltip checkbox."
+  },
+  "trayNoUnread": {
+    "message": "Hakuna ujumbe ambao haujasomwa",
+    "description": "Tray icon tooltip when there is no unread mail."
+  },
+  "optionsWindowsOnly": {
+    "message": "Kiongezi hiki hufanya kazi kwenye Windows pekee.",
+    "description": "Notice on the options page on Linux and macOS."
+  },
+  "optionsCountInboxOnlyLabel": {
+    "message": "Hesabu ujumbe ambao haujasomwa kwenye Kikasha pekee",
+    "description": "Checkbox label on the options page."
+  },
+  "optionsCountInboxOnlyHint": {
+    "message": "Imezimwa kwa chaguo-msingi: folda nyingine pia huhesabiwa, isipokuwa Tupio, Taka, Rasimu, Zilizotumwa, Violezo, Kikasha toezi, Kumbukumbu na utafutaji uliohifadhiwa. Ikiwashwa, folda ndogo za Kikasha hazihesabiwi.",
+    "description": "Hint text under the count-inbox-only checkbox."
   }
 }

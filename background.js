@@ -2,226 +2,297 @@
  * MinimizeToTray Restore — background script
  * ---------------------------------------------
  * Restores the "minimize to tray" behavior that Thunderbird removed in
- * version 154 (see https://connect.mozilla.org and the "Close to Tray"
- * add-on notes for context). Relies on nsIMessengerWindowsIntegration,
- * which only exists on Windows builds of Thunderbird — this add-on is a
- * no-op (by design) on Linux and macOS.
+ * version 154. Relies on nsIMessengerWindowsIntegration, which only exists on
+ * Windows — this add-on does nothing on Linux and macOS.
  */
 
 const LOG_PREFIX = "MINIMIZETOTRAY-RESTORE:";
 
-/**
- * Recursively sum the unread message count of a folder and all of its
- * subfolders (accounts.list(true) already populates the nested subFolders
- * tree, so this needs no extra API calls per folder besides getFolderInfo).
- * getFolderInfo() takes a folder id, not the full folder object.
- *
- * Sibling folders are queried in parallel — on accounts with many folders
- * this turns a long sequential round-trip chain into one batched wave,
- * which matters because this whole walk runs on every folder-info change.
- * A folder whose getFolderInfo() fails (e.g. momentarily detached IMAP
- * folder mid-startup) counts as 0 instead of failing the whole summary —
- * the next folder-info event will correct the total.
- *
- * @param {object} folder - A real MailFolder (not an account's root
- *   pseudo-folder — getFolderInfo() doesn't support those).
- * @returns {Promise<number>}
- */
-async function sumFolderUnread(folder) {
-  let unread = 0;
-  try {
-    const info = await browser.folders.getFolderInfo(folder.id);
-    unread = info.unreadMessageCount || 0;
-  } catch (ex) {
-    console.warn(
-      LOG_PREFIX,
-      `getFolderInfo() failed for folder "${folder.name}" — counting it as 0.`,
-      ex
-    );
+const DEFAULTS = {
+  startMinimized: false,
+  enableCloseToTray: false,
+  showTooltip: true,
+  countInboxOnly: false,
+};
+
+// Mail in these folders is not "unread mail" to be signalled. Their subfolders
+// are skipped too. Archives also covers Gmail's "All Mail", which would count
+// every message a second time.
+const IGNORED_FOLDER_USES = new Set([
+  "archives",
+  "drafts",
+  "junk",
+  "outbox",
+  "sent",
+  "templates",
+  "trash",
+]);
+
+// Windows keeps 127 characters of a tray tooltip, and Thunderbird puts its
+// own name on the first line.
+const MAX_TOOLTIP_LENGTH = 110;
+
+async function sumFolderUnread(folder, inboxOnly) {
+  const uses = folder.specialUse ?? [];
+  if (
+    !uses.includes("inbox") &&
+    uses.some(use => IGNORED_FOLDER_USES.has(use))
+  ) {
+    return 0;
   }
+
+  let unread = 0;
+  // A saved search shows messages that are already counted where they live.
+  if (!folder.isVirtual && (!inboxOnly || uses.includes("inbox"))) {
+    try {
+      const info = await browser.folders.getFolderInfo(folder.id);
+      // Thunderbird reports -1 when it does not know the count.
+      unread = Math.max(0, info.unreadMessageCount || 0);
+    } catch (ex) {
+      console.warn(
+        LOG_PREFIX,
+        `getFolderInfo() failed for folder "${folder.name}" — counting it as 0.`,
+        ex
+      );
+    }
+  }
+  // Walk the subfolders even with inboxOnly: the inbox may be nested.
   const subSums = await Promise.all(
-    (folder.subFolders ?? []).map(sub => sumFolderUnread(sub))
+    (folder.subFolders ?? []).map(sub => sumFolderUnread(sub, inboxOnly))
   );
-  return unread + subSums.reduce((sum, n) => sum + n, 0);
+  return subSums.reduce((sum, n) => sum + n, unread);
+}
+
+/** Cut `text` to `length` UTF-16 units without splitting a surrogate pair. */
+function truncate(text, length) {
+  if (text.length <= length) {
+    return text;
+  }
+  return text.slice(0, length - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
 }
 
 /**
- * Build the tray tooltip text: one line per account with unread messages,
- * e.g. "work: 3\npersonal: 12". Windows' native tooltip is capped around
- * ~127 characters, so this is naturally limited to accounts that actually
- * have something to show.
+ * One line per account with unread messages, e.g. "work: 3\npersonal: 12".
+ * Whole lines only: accounts that don't fit are summed up in a last "… +N".
  *
- * Accounts are summed in parallel (each one's folder tree is summed in
- * parallel too, see sumFolderUnread), and the per-account lines are then
- * assembled in the original accounts order, so the tooltip text stays
- * deterministic despite the parallelism.
+ * @param {{name: string, unread: number}[]} accounts
+ * @returns {string}
  */
-async function buildUnreadSummary() {
+function formatTooltip(accounts) {
+  const lines = [];
+  let length = 0;
+  let omitted = 0;
+  // Room kept for the "… +N" line.
+  const RESERVED = 12;
+
+  accounts.forEach(({ name, unread }, index) => {
+    const suffix = `: ${unread}`;
+    const line =
+      truncate(name, MAX_TOOLTIP_LENGTH - RESERVED - suffix.length) + suffix;
+    const limit =
+      MAX_TOOLTIP_LENGTH - (index < accounts.length - 1 ? RESERVED : 0);
+    const next = length + line.length + (lines.length ? 1 : 0);
+    if (!omitted && next <= limit) {
+      lines.push(line);
+      length = next;
+    } else {
+      omitted += unread;
+    }
+  });
+
+  if (omitted) {
+    lines.push(`… +${omitted}`);
+  }
+  return lines.join("\n");
+}
+
+async function buildUnreadSummary(inboxOnly) {
   const accounts = await browser.accounts.list(true);
   const perAccount = await Promise.all(
     accounts.map(async account => {
-      // account.rootFolder is a virtual container, not a real folder —
-      // getFolderInfo() doesn't support it, so sum its real subfolders
-      // (Inbox, Sent, etc.) instead.
-      const folderSums = await Promise.all(
+      // account.rootFolder is a virtual container, not a real folder.
+      const sums = await Promise.all(
         (account.rootFolder.subFolders ?? []).map(folder =>
-          sumFolderUnread(folder)
+          sumFolderUnread(folder, inboxOnly)
         )
       );
-      const unread = folderSums.reduce((sum, n) => sum + n, 0);
-      console.info(LOG_PREFIX, `Account "${account.name}": ${unread} unread.`);
-      return { name: account.name, unread };
+      return { name: account.name, unread: sums.reduce((a, b) => a + b, 0) };
     })
   );
 
-  const lines = [];
-  let total = 0;
-  for (const { name, unread } of perAccount) {
-    if (unread > 0) {
-      lines.push(`${name}: ${unread}`);
-      total += unread;
-    }
-  }
-
+  const withUnread = perAccount.filter(account => account.unread > 0);
   return {
-    total,
-    tooltip: lines.length ? lines.join("\n") : "No unread messages",
+    total: withUnread.reduce((sum, account) => sum + account.unread, 0),
+    tooltip: withUnread.length
+      ? formatTooltip(withUnread)
+      : browser.i18n.getMessage("trayNoUnread"),
   };
 }
 
-/**
- * The last state actually pushed to the native side — used to skip
- * redundant updateTrayTooltip() round-trips. The ride-along scheduling
- * above means a push is attempted for *every* folder-info event, but the
- * vast majority of them end with the exact same total and tooltip (one
- * new message touches one folder; every other account's line is
- * unchanged). Each skipped push saves a full account/folder walk on the
- * native side of updateTrayTooltip() too, and — more importantly — a
- * redundant repaint of the tray icon and the taskbar overlay badge.
- * Starts out null, so after an extension (re)start the first push always
- * goes through and re-asserts the state.
- */
+/** The last state successfully written natively, to skip identical pushes. */
 let lastPushedState = null; // { total, tooltip }
 
-/**
- * Compute and push the tray tooltip (and taskbar badge) state.
- *
- * Pass { force: true } to bypass the "state unchanged" skip — used when
- * the push is reacting to an explicit user action (e.g. toggling the
- * tooltip option) rather than to a folder event.
- *
- * If the user has turned the custom tooltip text off, this still pushes our
- * own reliably-computed unread total (with an empty tooltip string, so
- * Thunderbird shows just its own generic "Thunderbird" line) instead of
- * leaving the badge to Thunderbird's own native unread-count tracking —
- * that tracking has been observed to get stuck / not reflect real unread
- * mail for some users, which would otherwise mean no badge at all while
- * this setting is off, even with genuine unread messages.
- */
 async function pushTooltipNow({ force = false } = {}) {
   try {
-    const { showTooltip } = await browser.storage.local.get({
-      showTooltip: true,
-    });
-    const { total, tooltip } = await buildUnreadSummary();
-    const tooltipToUse = showTooltip ? tooltip : "";
+    const { showTooltip, countInboxOnly } =
+      await browser.storage.local.get(DEFAULTS);
+    const summary = await buildUnreadSummary(countInboxOnly);
+    // With the option off, still push our count (for the badge), with no text.
+    const tooltip = showTooltip ? summary.tooltip : "";
+    const { total } = summary;
 
     if (
       !force &&
-      lastPushedState &&
-      lastPushedState.total === total &&
-      lastPushedState.tooltip === tooltipToUse
+      lastPushedState?.total === total &&
+      lastPushedState.tooltip === tooltip
     ) {
-      console.info(
-        LOG_PREFIX,
-        `Unread state unchanged (total=${total}) — skipping redundant push.`
-      );
       return;
     }
 
-    console.info(
-      LOG_PREFIX,
-      `Pushing tray tooltip. Total: ${total}. Tooltip: ${JSON.stringify(tooltipToUse)}`
-    );
-    await browser.MinimizeToTray.updateTrayTooltip(total, tooltipToUse);
-    // Only mark the state as pushed AFTER the native write actually went
-    // through: if the call rejects (e.g. the experiment context died
-    // mid-write), the next folder event must retry this exact same push
-    // instead of silently skipping it as "unchanged" until the unread
-    // state happens to change again.
-    lastPushedState = { total, tooltip: tooltipToUse };
+    // On failure nothing is recorded, so the next event retries.
+    if (await browser.MinimizeToTray.updateTrayTooltip(total, tooltip)) {
+      lastPushedState = { total, tooltip };
+    } else {
+      lastPushedState = null;
+    }
   } catch (ex) {
     console.error(LOG_PREFIX, "Failed to refresh tray tooltip.", ex);
   }
 }
 
-/**
- * Unlike a debounce (which cancels the previous pending push whenever a new
- * event arrives — meant to wait for things to go quiet), this schedules an
- * independent push for *every* trigger, none of them cancelling each other.
- * Thunderbird's own MailNotificationManager can recreate the tray icon many
- * times in a row while folders are still loading at startup (confirmed via
- * live API tracing); waiting for that churn to "go quiet" was a losing race
- * against unpredictable timing. Riding along with every single cycle instead
- * — including whichever one ends up being the last — means our tooltip
- * reliably lands right after each native update, the final one included.
- * The short delay just lets that cycle's own async chain
- * (MailNotificationManager awaits WinUnreadBadge) finish first. Redundant
- * pushes that end up computing the exact same state are cheap now — they
- * are dropped by pushTooltipNow()'s unchanged-state check before reaching
- * the native side.
- */
-const RIDE_ALONG_DELAY_MS = 250;
-function scheduleTooltipRefresh() {
-  setTimeout(pushTooltipNow, RIDE_ALONG_DELAY_MS);
+// Folder events arrive in bursts, and each refresh walks every folder. Only one
+// refresh runs at a time; events arriving meanwhile cause exactly one more.
+// The delay is not restarted by new events, so a steady stream can't starve it.
+const REFRESH_DELAY_MS = 250;
+let refreshTimer = null;
+let refreshRunning = false;
+let refreshWanted = false;
+let forceNextRefresh = false;
+
+function scheduleRefresh() {
+  refreshWanted = true;
+  if (refreshTimer === null && !refreshRunning) {
+    refreshTimer = setTimeout(runRefresh, REFRESH_DELAY_MS);
+  }
+}
+
+async function runRefresh() {
+  refreshTimer = null;
+  refreshRunning = true;
+  refreshWanted = false;
+  const force = forceNextRefresh;
+  forceNextRefresh = false;
+  try {
+    await pushTooltipNow({ force });
+  } finally {
+    refreshRunning = false;
+    if (refreshWanted) {
+      scheduleRefresh();
+    }
+  }
+}
+
+/** Run one startup step; a failure must not take the other features down. */
+async function step(name, fn) {
+  try {
+    await fn();
+  } catch (ex) {
+    console.error(LOG_PREFIX, `Startup step "${name}" failed.`, ex);
+  }
+}
+
+async function applyTraySettings() {
+  const { startMinimized, enableCloseToTray } =
+    await browser.storage.local.get(DEFAULTS);
+  await browser.MinimizeToTray.syncTraySettings(
+    startMinimized,
+    enableCloseToTray
+  );
+}
+
+async function initNativePrefs() {
+  const stored = await browser.storage.local.get([
+    "startMinimized",
+    "enableCloseToTray",
+  ]);
+  const firstRun = Object.keys(stored).length === 0;
+  const adopted = await browser.MinimizeToTray.initNativePrefs(firstRun);
+  if (adopted) {
+    await browser.storage.local.set(adopted);
+  }
+}
+
+async function start() {
+  // If saving the user's prefs fails, they must not be overwritten.
+  let prefsSaved = false;
+  const ready = (async () => {
+    await step("save native prefs", async () => {
+      await initNativePrefs();
+      prefsSaved = true;
+    });
+    if (prefsSaved) {
+      await step("sync settings", applyTraySettings);
+    }
+  })();
+
+  // The options page only writes storage; everything is applied from here.
+  browser.storage.onChanged.addListener(async (changes, area) => {
+    if (area !== "local") {
+      return;
+    }
+    if (changes.showTooltip) {
+      forceNextRefresh = true;
+      scheduleRefresh();
+    }
+    if (changes.countInboxOnly) {
+      scheduleRefresh();
+    }
+    if (changes.startMinimized || changes.enableCloseToTray) {
+      await ready;
+      if (prefsSaved) {
+        await step("sync settings", applyTraySettings);
+      }
+    }
+  });
+
+  await ready;
+  await step("watch windows", () => browser.MinimizeToTray.watch());
+
+  await step("tray tooltip", () => {
+    for (const event of [
+      browser.folders.onFolderInfoChanged,
+      browser.folders.onDeleted,
+      browser.folders.onMoved,
+      browser.accounts.onCreated,
+      browser.accounts.onDeleted,
+      browser.accounts.onUpdated,
+    ]) {
+      event.addListener(scheduleRefresh);
+    }
+    scheduleRefresh();
+  });
+
+  await step("start minimized", async () => {
+    const { startMinimized } = await browser.storage.local.get(DEFAULTS);
+    if (startMinimized) {
+      // Fallback for when native start-in-tray did not already hide it.
+      await browser.MinimizeToTray.startMinimized();
+    }
+  });
 }
 
 const { os } = await browser.runtime.getPlatformInfo();
 
-if (os === "win") {
-  // Work around the Thunderbird bug where hiding the window to tray around
-  // startup can corrupt the persisted message pane layout. Run this before
-  // anything else so the fix lands as early as possible.
-  await browser.MinimizeToTray.restoreMessagePaneStateIfNeeded();
-
-  await browser.MinimizeToTray.watch();
-
-  // Keep the tray icon's tooltip showing unread counts per account, ridden
-  // along with every native tray icon update (folder changes, taskbar
-  // refresh) instead of waiting for things to settle — see
-  // scheduleTooltipRefresh() for why.
-  browser.folders.onFolderInfoChanged.addListener(scheduleTooltipRefresh);
-  scheduleTooltipRefresh();
-
-  // React immediately when the "show tooltip" checkbox is toggled in the
-  // options page, instead of waiting for the next folder change. Forced,
-  // since the toggle itself changes what should be pushed even when the
-  // underlying unread counts didn't.
-  browser.runtime.onMessage.addListener(message => {
-    if (message?.type === "showTooltipChanged") {
-      pushTooltipNow({ force: true });
-    }
-  });
-
-  const { startMinimized, enableCloseToTray } = await browser.storage.local.get({
-    startMinimized: false,
-    enableCloseToTray: false,
-  });
-
-  // Sync the native mail.closeToTray / mail.closeToTray.startInTray prefs
-  // (see implementation.js for why this isn't just a straight pref set).
-  await browser.MinimizeToTray.syncTraySettings(startMinimized, enableCloseToTray);
-
-  if (startMinimized) {
-    // Fallback in case the native prefs didn't have a chance to hide the
-    // window yet (e.g. the very first time this is enabled, before
-    // Thunderbird has restarted with the prefs already in place at boot).
-    // If native start-in-tray already did its job, this is a harmless no-op.
-    await browser.MinimizeToTray.startMinimized();
-  }
-} else {
+if (os !== "win") {
   console.info(
     LOG_PREFIX,
-    `Not running on Windows (detected: ${os}). TrayRestore has nothing to do here.`
+    `Not running on Windows (detected: ${os}). Nothing to do here.`
   );
+} else if (!browser.MinimizeToTray) {
+  console.error(
+    LOG_PREFIX,
+    "The MinimizeToTray experiment API is unavailable — the add-on is inactive."
+  );
+} else {
+  await start();
 }

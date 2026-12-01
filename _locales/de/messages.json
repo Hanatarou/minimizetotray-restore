@@ -36,7 +36,23 @@
     "description": "Checkbox label on the options page."
   },
   "optionsShowTooltipHint": {
-    "message": "Deaktivieren, um die QuickInfo des Symbols auf den Thunderbird-Standard zu belassen.",
+    "message": "Deaktivieren, um beim Zeigen auf das Tray-Symbol nur den Anwendungsnamen anzuzeigen.",
     "description": "Hint text under the show-tooltip checkbox."
+  },
+  "trayNoUnread": {
+    "message": "Keine ungelesenen Nachrichten",
+    "description": "Tray icon tooltip when there is no unread mail."
+  },
+  "optionsWindowsOnly": {
+    "message": "Dieses Add-on funktioniert nur unter Windows.",
+    "description": "Notice on the options page on Linux and macOS."
+  },
+  "optionsCountInboxOnlyLabel": {
+    "message": "Nur ungelesene Nachrichten im Posteingang zählen",
+    "description": "Checkbox label on the options page."
+  },
+  "optionsCountInboxOnlyHint": {
+    "message": "Standardmäßig aus: Auch andere Ordner zählen, außer Papierkorb, Junk, Entwürfe, Gesendet, Vorlagen, Postausgang, Archive und gespeicherte Suchen. Wenn aktiviert, zählen Unterordner des Posteingangs nicht.",
+    "description": "Hint text under the count-inbox-only checkbox."
   }
 }

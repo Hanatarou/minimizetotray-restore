@@ -36,7 +36,23 @@
     "description": "Checkbox label on the options page."
   },
   "optionsShowTooltipHint": {
-    "message": "Turn off to leave the tray icon's tooltip as Thunderbird's own default.",
+    "message": "Turn off to show only the application name when you point at the tray icon.",
     "description": "Hint text under the show-tooltip checkbox."
+  },
+  "trayNoUnread": {
+    "message": "No unread messages",
+    "description": "Tray icon tooltip when there is no unread mail."
+  },
+  "optionsWindowsOnly": {
+    "message": "This add-on only works on Windows.",
+    "description": "Notice on the options page on Linux and macOS."
+  },
+  "optionsCountInboxOnlyLabel": {
+    "message": "Count unread mail in the Inbox only",
+    "description": "Checkbox label on the options page."
+  },
+  "optionsCountInboxOnlyHint": {
+    "message": "Off by default: other folders also count, except Trash, Junk, Drafts, Sent, Templates, Outbox, Archives and saved searches. When on, Inbox subfolders don't count.",
+    "description": "Hint text under the count-inbox-only checkbox."
   }
 }

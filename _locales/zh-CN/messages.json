@@ -36,7 +36,23 @@
     "description": "Checkbox label on the options page."
   },
   "optionsShowTooltipHint": {
-    "message": "关闭此项以保留 Thunderbird 默认的托盘图标提示。",
+    "message": "关闭后，指向托盘图标时只显示应用程序名称。",
     "description": "Hint text under the show-tooltip checkbox."
+  },
+  "trayNoUnread": {
+    "message": "没有未读邮件",
+    "description": "Tray icon tooltip when there is no unread mail."
+  },
+  "optionsWindowsOnly": {
+    "message": "此扩展仅适用于 Windows。",
+    "description": "Notice on the options page on Linux and macOS."
+  },
+  "optionsCountInboxOnlyLabel": {
+    "message": "仅统计收件箱中的未读邮件",
+    "description": "Checkbox label on the options page."
+  },
+  "optionsCountInboxOnlyHint": {
+    "message": "默认关闭：其他文件夹也会计入，但已删除、垃圾邮件、草稿、已发送、模板、发件箱、归档和保存的搜索除外。开启后，收件箱的子文件夹不计入。",
+    "description": "Hint text under the count-inbox-only checkbox."
   }
 }

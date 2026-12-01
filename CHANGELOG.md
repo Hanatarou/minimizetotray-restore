@@ -1,5 +1,60 @@
 # Changelog
 
+## 1.4.0
+
+### Added
+
+- Option **"Count unread mail in the Inbox only"** (Options → Tray icon), off
+  by default and applied immediately. It affects the tray tooltip and both
+  badges, and is translated into all 15 languages.
+
+### Fixed
+
+- **Your own "Close to Tray" settings are no longer lost.** Thunderbird's
+  `mail.closeToTray` and `mail.closeToTray.startInTray` are now saved before
+  the add-on first changes them and restored on disable/uninstall. On a first
+  install, the add-on options start from what you had. (When upgrading from
+  1.3.x the original values are no longer known, so the defaults are restored,
+  as before.)
+- **Message pane workaround now runs when it is needed.** It ran once, before
+  the window had loaded. It now waits for each window to be visible and
+  settled. It no longer saves the height of a window that was never shown,
+  ignores snapshots older than your last splitter drag, and stays out of the
+  vertical layout.
+- **Mail windows opened later are watched.** Their type was read before they
+  had loaded, so minimizing them did not hide them to the tray.
+- **"Start minimized" no longer hides the window when the add-on is installed,
+  enabled or updated** — only when Thunderbird starts.
+- A failed tray write is now actually retried. The 1.3.3 fix had no effect,
+  because the error never reached the background script.
+- Folders with an unknown count (-1) no longer reduce the total.
+- The tooltip refreshes when accounts are added, removed or renamed and when
+  folders are moved or deleted.
+- Overlapping taskbar badge repaints can no longer finish out of order.
+- One failing startup step no longer disables the whole add-on.
+- The options page no longer calls the native API on Linux and macOS; it says
+  the add-on is Windows only and disables the checkboxes.
+
+### Changed
+
+- **Unread counts** now leave out Trash, Junk, Drafts, Sent, Templates, Outbox
+  and Archives (including Gmail's "All Mail") and saved searches.
+- Long tooltips keep whole lines and sum the rest in a "… +N" line.
+- "No unread messages" is translated; the tooltip option's hint now says what
+  turning it off really shows; right-to-left layout for Arabic and Urdu.
+- Bursts of folder events cause a single recount at a time.
+- Routine messages are logged at debug level.
+
+### Internal
+
+- Removed the 2/3-argument detection: XPConnect ignores extra arguments, so
+  the fallback could never run.
+- Correction to the 1.3.1 notes: Thunderbird's `MailNotificationManager` does
+  still write the tray icon on Windows; the add-on re-applies its state after
+  each of those writes.
+- Added tests, run by the release workflow, and made the build instructions
+  match it.
+
 ## 1.3.4
 
 - **New add-on ID:** `minimizetotray-restore@hanatarou.github.io`.

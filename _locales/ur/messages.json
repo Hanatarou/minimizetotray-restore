@@ -36,7 +36,23 @@
     "description": "Checkbox label on the options page."
   },
   "optionsShowTooltipHint": {
-    "message": "ٹرے آئیکن کے ٹول ٹپ کو Thunderbird کے ڈیفالٹ پر چھوڑنے کے لیے اسے بند کریں۔",
+    "message": "ٹرے آئیکن پر پوائنٹر لے جانے پر صرف ایپلیکیشن کا نام دکھانے کے لیے اسے بند کریں۔",
     "description": "Hint text under the show-tooltip checkbox."
+  },
+  "trayNoUnread": {
+    "message": "کوئی غیر پڑھا ہوا پیغام نہیں",
+    "description": "Tray icon tooltip when there is no unread mail."
+  },
+  "optionsWindowsOnly": {
+    "message": "یہ ایڈ آن صرف Windows پر کام کرتا ہے۔",
+    "description": "Notice on the options page on Linux and macOS."
+  },
+  "optionsCountInboxOnlyLabel": {
+    "message": "صرف اِن باکس کے غیر پڑھے پیغامات شمار کریں",
+    "description": "Checkbox label on the options page."
+  },
+  "optionsCountInboxOnlyHint": {
+    "message": "بطور طے شدہ بند: دوسرے فولڈر بھی شمار ہوتے ہیں، سوائے ٹریش، جنک، ڈرافٹس، بھیجے گئے، ٹیمپلیٹس، آؤٹ باکس، آرکائیوز اور محفوظ تلاشوں کے۔ آن ہونے پر اِن باکس کے ذیلی فولڈر شمار نہیں ہوتے۔",
+    "description": "Hint text under the count-inbox-only checkbox."
   }
 }

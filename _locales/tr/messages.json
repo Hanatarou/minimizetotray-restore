@@ -36,7 +36,23 @@
     "description": "Checkbox label on the options page."
   },
   "optionsShowTooltipHint": {
-    "message": "Sistem tepsisi simgesi ipucunu Thunderbird'ün varsayılanında bırakmak için kapatın.",
+    "message": "Tepsi simgesinin üzerine gelindiğinde yalnızca uygulama adının görünmesi için kapatın.",
     "description": "Hint text under the show-tooltip checkbox."
+  },
+  "trayNoUnread": {
+    "message": "Okunmamış ileti yok",
+    "description": "Tray icon tooltip when there is no unread mail."
+  },
+  "optionsWindowsOnly": {
+    "message": "Bu eklenti yalnızca Windows’ta çalışır.",
+    "description": "Notice on the options page on Linux and macOS."
+  },
+  "optionsCountInboxOnlyLabel": {
+    "message": "Yalnızca Gelen Kutusu’ndaki okunmamış iletileri say",
+    "description": "Checkbox label on the options page."
+  },
+  "optionsCountInboxOnlyHint": {
+    "message": "Varsayılan olarak kapalı: Çöp, Gereksiz, Taslaklar, Gönderilmiş, Şablonlar, Giden Kutusu, Arşivler ve kayıtlı aramalar dışındaki diğer klasörler de sayılır. Açıkken Gelen Kutusu’nun alt klasörleri sayılmaz.",
+    "description": "Hint text under the count-inbox-only checkbox."
   }
 }

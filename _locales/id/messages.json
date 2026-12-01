@@ -36,7 +36,23 @@
     "description": "Checkbox label on the options page."
   },
   "optionsShowTooltipHint": {
-    "message": "Matikan untuk membiarkan tooltip ikon tray sesuai default Thunderbird.",
+    "message": "Nonaktifkan agar hanya nama aplikasi yang tampil saat menunjuk ikon baki.",
     "description": "Hint text under the show-tooltip checkbox."
+  },
+  "trayNoUnread": {
+    "message": "Tidak ada pesan belum dibaca",
+    "description": "Tray icon tooltip when there is no unread mail."
+  },
+  "optionsWindowsOnly": {
+    "message": "Pengaya ini hanya berfungsi di Windows.",
+    "description": "Notice on the options page on Linux and macOS."
+  },
+  "optionsCountInboxOnlyLabel": {
+    "message": "Hanya hitung pesan belum dibaca di Kotak Masuk",
+    "description": "Checkbox label on the options page."
+  },
+  "optionsCountInboxOnlyHint": {
+    "message": "Nonaktif secara bawaan: folder lain juga dihitung, kecuali Sampah, Spam, Draf, Terkirim, Templat, Kotak Keluar, Arsip, dan pencarian tersimpan. Jika aktif, subfolder Kotak Masuk tidak dihitung.",
+    "description": "Hint text under the count-inbox-only checkbox."
   }
 }

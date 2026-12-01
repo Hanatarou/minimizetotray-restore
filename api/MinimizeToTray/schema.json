@@ -1,46 +1,46 @@
 [
   {
     "namespace": "MinimizeToTray",
-    "description": "Hides Thunderbird's main window to the Windows system tray on minimize.",
+    "description": "Hides Thunderbird's main window to the Windows system tray on minimize. Windows only: the background script calls none of these elsewhere.",
     "functions": [
+      {
+        "name": "initNativePrefs",
+        "type": "function",
+        "async": true,
+        "description": "Saves the user's own mail.closeToTray / mail.closeToTray.startInTray values (once), to be restored when the add-on is disabled or uninstalled. On a first run, returns the add-on settings matching them; otherwise returns null. Must be called before syncTraySettings.",
+        "parameters": [{ "name": "firstRun", "type": "boolean" }]
+      },
       {
         "name": "watch",
         "type": "function",
         "async": true,
-        "description": "Starts watching every open (and future) mail:3pane window, hiding it to the system tray whenever it is minimized.",
+        "description": "Starts watching every open (and future) mail:3pane window: hides it to the system tray whenever it is minimized, and restores its thread pane height if Thunderbird reset it.",
         "parameters": []
       },
       {
         "name": "startMinimized",
         "type": "function",
         "async": true,
-        "description": "Hides the main window to the system tray as soon as it finishes loading. Intended to be called once at extension startup when the user has enabled \"start minimized\".",
+        "description": "Hides the main window to the system tray as soon as it finishes loading. Does nothing unless Thunderbird itself is starting up.",
         "parameters": []
       },
       {
         "name": "syncTraySettings",
         "type": "function",
         "async": true,
-        "description": "Applies the user's tray preferences to Thunderbird's native mail.closeToTray / mail.closeToTray.startInTray prefs. When startMinimized is on but enableCloseToTray is off, mail.closeToTray is only turned on right before Thunderbird quits (so native start-in-tray fires with zero flash on the next boot) and turned back off once running, so the close (X) button keeps its normal behavior.",
+        "description": "Applies the user's tray preferences to Thunderbird's native mail.closeToTray / mail.closeToTray.startInTray prefs. When startMinimized is on but enableCloseToTray is off, mail.closeToTray is only turned on right before Thunderbird quits and turned back off once running.",
         "parameters": [
           { "name": "startMinimized", "type": "boolean" },
           { "name": "enableCloseToTray", "type": "boolean" }
         ]
       },
       {
-        "name": "restoreMessagePaneStateIfNeeded",
-        "type": "function",
-        "async": true,
-        "description": "Works around a Thunderbird bug where the thread pane / message pane split (the #threadPane element's inline height, in classic layout) gets reset when the window is hidden to tray at startup. Compares the current height against the last known-good snapshot (captured whenever this add-on hides the window) and restores it if they differ.",
-        "parameters": []
-      },
-      {
         "name": "updateTrayTooltip",
         "type": "function",
         "async": true,
-        "description": "Sets the Windows tray icon's unread count badge and tooltip text, via nsIMessengerOSIntegration.updateUnreadCount() — the same native mechanism Thunderbird's own tray icon uses. Also repaints the Windows taskbar overlay badge with the same count, through Thunderbird's own WinUnreadBadge module (using SystemTrayBadgeManager's badge image on TB 159+), so the taskbar and tray indicators always agree; honors the native mail.biff.show_badge pref.",
+        "description": "Sets the tray icon's unread state and tooltip, and repaints the taskbar overlay badge with the same count (honoring mail.biff.show_badge). Returns false if the tray write failed.",
         "parameters": [
-          { "name": "unreadCount", "type": "integer" },
+          { "name": "unreadCount", "type": "integer", "minimum": 0 },
           { "name": "tooltip", "type": "string" }
         ]
       }

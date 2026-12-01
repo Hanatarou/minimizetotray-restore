@@ -36,7 +36,23 @@
     "description": "Checkbox label on the options page."
   },
   "optionsShowTooltipHint": {
-    "message": "Desative para deixar a dica do ícone da bandeja no padrão do próprio Thunderbird.",
+    "message": "Desative para mostrar apenas o nome do aplicativo ao apontar para o ícone da bandeja.",
     "description": "Hint text under the show-tooltip checkbox."
+  },
+  "trayNoUnread": {
+    "message": "Nenhuma mensagem não lida",
+    "description": "Tray icon tooltip when there is no unread mail."
+  },
+  "optionsWindowsOnly": {
+    "message": "Esta extensão só funciona no Windows.",
+    "description": "Notice on the options page on Linux and macOS."
+  },
+  "optionsCountInboxOnlyLabel": {
+    "message": "Contar apenas as mensagens não lidas da Caixa de entrada",
+    "description": "Checkbox label on the options page."
+  },
+  "optionsCountInboxOnlyHint": {
+    "message": "Desligado por padrão: as outras pastas também contam, exceto Lixeira, Spam, Rascunhos, Enviadas, Modelos, Caixa de saída, Arquivo e pesquisas salvas. Quando ligado, as subpastas da Caixa de entrada não contam.",
+    "description": "Hint text under the count-inbox-only checkbox."
   }
 }
