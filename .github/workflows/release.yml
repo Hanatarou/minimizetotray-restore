@@ -49,7 +49,14 @@ jobs:
             exit 1
           fi
 
+      - name: Test
+        run: node --test tests/run.mjs
+
       - name: Build XPI and SHA-256 checksum
+        env:
+          # Zip timestamps and sort order must not depend on the machine.
+          TZ: UTC
+          LC_ALL: C
         run: |
           XPI="minimizetotray-restore-v${{ steps.version.outputs.version }}.xpi"
           # Same file set as the documented manual build (no README/CHANGELOG/LICENSE).
