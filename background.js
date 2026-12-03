@@ -197,7 +197,7 @@ async function step(name, fn) {
   try {
     await fn();
   } catch (ex) {
-    console.error(LOG_PREFIX, `Startup step "${name}" failed.`, ex);
+    console.error(LOG_PREFIX, `Step "${name}" failed.`, ex);
   }
 }
 
@@ -210,30 +210,104 @@ async function applyTraySettings() {
   );
 }
 
-async function initNativePrefs() {
+// The two options are Thunderbird's own "Close to Tray" and "Start in tray"
+// settings (mail.closeToTray and mail.closeToTray.startInTray), kept equal in
+// both directions.
+function fromNative({ closeToTray, startInTray }) {
+  return { enableCloseToTray: closeToTray, startMinimized: startInTray };
+}
+
+/**
+ * Make the options and Thunderbird's settings equal at startup.
+ *
+ * - First run: adopt what Thunderbird does today. "Start in tray" only counts
+ *   with "Close to Tray", as in Thunderbird itself.
+ * - Otherwise Thunderbird's values win, because they may have been changed
+ *   while the add-on was off. The exception is the state left at quit by
+ *   "start minimized" without "close to tray" (see implementation.js), which
+ *   looks like both on and keeps the options as they were.
+ */
+async function reconcile() {
   const stored = await browser.storage.local.get([
     "startMinimized",
     "enableCloseToTray",
   ]);
+  const native = await browser.MinimizeToTray.getNativePrefs();
   const firstRun = Object.keys(stored).length === 0;
-  const adopted = await browser.MinimizeToTray.initNativePrefs(firstRun);
-  if (adopted) {
-    await browser.storage.local.set(adopted);
+
+  let settings;
+  if (firstRun) {
+    settings = {
+      enableCloseToTray: native.closeToTray,
+      startMinimized: native.closeToTray && native.startInTray,
+    };
+  } else {
+    const current = {
+      startMinimized: stored.startMinimized ?? DEFAULTS.startMinimized,
+      enableCloseToTray: stored.enableCloseToTray ?? DEFAULTS.enableCloseToTray,
+    };
+    const leftAtQuit =
+      current.startMinimized &&
+      !current.enableCloseToTray &&
+      native.closeToTray &&
+      native.startInTray;
+    settings = leftAtQuit ? current : fromNative(native);
+  }
+  await saveIfChanged(settings, stored);
+}
+
+/** Store the settings that differ from what is stored. */
+async function saveIfChanged(settings, stored) {
+  const changed = Object.entries(settings).filter(
+    ([key, value]) => stored[key] !== value
+  );
+  if (changed.length) {
+    await browser.storage.local.set(Object.fromEntries(changed));
   }
 }
 
 async function start() {
-  // If saving the user's prefs fails, they must not be overwritten.
-  let prefsSaved = false;
+  // If Thunderbird's settings could not be read, they must not be overwritten.
+  let linked = false;
   const ready = (async () => {
-    await step("save native prefs", async () => {
-      await initNativePrefs();
-      prefsSaved = true;
+    await step("read native settings", async () => {
+      await reconcile();
+      linked = true;
     });
-    if (prefsSaved) {
+    if (linked) {
       await step("sync settings", applyTraySettings);
     }
   })();
+
+  // A change made in Thunderbird's own settings page (or about:config). They
+  // are handled one after the other, so that the last change always wins.
+  // Registered right away (step() runs its function synchronously), not
+  // awaited: the events only start once the first sync has run.
+  let followQueue = Promise.resolve();
+  step("follow native settings", () => {
+    browser.MinimizeToTray.onNativePrefChanged.addListener(
+      (closeToTray, startInTray) => {
+        followQueue = followQueue.then(() =>
+          step("follow native settings", async () => {
+            await ready;
+            if (!linked) {
+              console.debug(LOG_PREFIX, "Not linked: ignoring a native change.");
+              return;
+            }
+            const stored = await browser.storage.local.get([
+              "startMinimized",
+              "enableCloseToTray",
+            ]);
+            await saveIfChanged(
+              fromNative({ closeToTray, startInTray }),
+              stored
+            );
+          })
+        );
+        return followQueue;
+      }
+    );
+  });
 
   // The options page only writes storage; everything is applied from here.
   browser.storage.onChanged.addListener(async (changes, area) => {
@@ -249,8 +323,10 @@ async function start() {
     }
     if (changes.startMinimized || changes.enableCloseToTray) {
       await ready;
-      if (prefsSaved) {
+      if (linked) {
         await step("sync settings", applyTraySettings);
+      } else {
+        console.debug(LOG_PREFIX, "Not linked: option change not applied.");
       }
     }
   });

@@ -4,11 +4,11 @@
     "description": "Hides Thunderbird's main window to the Windows system tray on minimize. Windows only: the background script calls none of these elsewhere.",
     "functions": [
       {
-        "name": "initNativePrefs",
+        "name": "getNativePrefs",
         "type": "function",
         "async": true,
-        "description": "Saves the user's own mail.closeToTray / mail.closeToTray.startInTray values (once), to be restored when the add-on is disabled or uninstalled. On a first run, returns the add-on settings matching them; otherwise returns null. Must be called before syncTraySettings.",
-        "parameters": [{ "name": "firstRun", "type": "boolean" }]
+        "description": "Returns Thunderbird's own mail.closeToTray and mail.closeToTray.startInTray values as {closeToTray, startInTray}, and removes the backup prefs left by version 1.4.0. Call it before syncTraySettings.",
+        "parameters": []
       },
       {
         "name": "watch",
@@ -28,10 +28,16 @@
         "name": "syncTraySettings",
         "type": "function",
         "async": true,
-        "description": "Applies the user's tray preferences to Thunderbird's native mail.closeToTray / mail.closeToTray.startInTray prefs. When startMinimized is on but enableCloseToTray is off, mail.closeToTray is only turned on right before Thunderbird quits and turned back off once running.",
+        "description": "Writes the tray options to Thunderbird's native mail.closeToTray / mail.closeToTray.startInTray prefs (startMinimized -> startInTray, enableCloseToTray -> closeToTray), and starts reporting changes the user makes to them through onNativePrefChanged. When startMinimized is on but enableCloseToTray is off, mail.closeToTray is only turned on right before Thunderbird quits and turned back off once running.",
         "parameters": [
-          { "name": "startMinimized", "type": "boolean" },
-          { "name": "enableCloseToTray", "type": "boolean" }
+          {
+            "name": "startMinimized",
+            "type": "boolean"
+          },
+          {
+            "name": "enableCloseToTray",
+            "type": "boolean"
+          }
         ]
       },
       {
@@ -40,8 +46,32 @@
         "async": true,
         "description": "Sets the tray icon's unread state and tooltip, and repaints the taskbar overlay badge with the same count (honoring mail.biff.show_badge). Returns false if the tray write failed.",
         "parameters": [
-          { "name": "unreadCount", "type": "integer", "minimum": 0 },
-          { "name": "tooltip", "type": "string" }
+          {
+            "name": "unreadCount",
+            "type": "integer",
+            "minimum": 0
+          },
+          {
+            "name": "tooltip",
+            "type": "string"
+          }
+        ]
+      }
+    ],
+    "events": [
+      {
+        "name": "onNativePrefChanged",
+        "type": "function",
+        "description": "Fires when the user changes mail.closeToTray or mail.closeToTray.startInTray outside the add-on (Thunderbird's settings page, about:config). Carries both current values. Not fired for the add-on's own writes, nor before the first syncTraySettings call.",
+        "parameters": [
+          {
+            "name": "closeToTray",
+            "type": "boolean"
+          },
+          {
+            "name": "startInTray",
+            "type": "boolean"
+          }
         ]
       }
     ]

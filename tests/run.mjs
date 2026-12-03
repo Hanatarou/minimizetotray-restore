@@ -37,7 +37,7 @@ function timers() {
 
 const folder = (id, unread, extra = {}) => ({ id, name: id, unread, ...extra });
 
-async function background({ accounts = [], stored = {}, os = "win", adopted = null, pushOk = () => true, initFails = false } = {}) {
+async function background({ accounts = [], stored = {}, os = "win", native = { closeToTray: false, startInTray: false }, pushOk = () => true, initFails = false, noNativeEvent = false } = {}) {
   const clock = timers();
   const calls = [];
   const events = {};
@@ -70,11 +70,12 @@ async function background({ accounts = [], stored = {}, os = "win", adopted = nu
       onFolderInfoChanged: event("info"), onDeleted: event("f1"), onMoved: event("f2"),
     },
     MinimizeToTray: {
-      initNativePrefs: async firstRun => {
-        calls.push(["init", firstRun]);
+      getNativePrefs: async () => {
+        calls.push(["native"]);
         if (initFails) throw new Error("boom");
-        return adopted;
+        return native;
       },
+      ...(noNativeEvent ? {} : { onNativePrefChanged: event("nativePref") }),
       syncTraySettings: log("sync"),
       watch: log("watch"),
       startMinimized: log("startMinimized"),
@@ -170,13 +171,62 @@ test("one huge account name is truncated, keeping its count", async () => {
 });
 
 test("storage changes are applied; first run adopts native settings", async () => {
-  const bg = await background({ adopted: { startMinimized: false, enableCloseToTray: true } });
+  const bg = await background({ native: { closeToTray: true, startInTray: false } });
   assert.deepEqual(bg.calls.find(c => c[0] === "sync"), ["sync", false, true]);
-  assert.deepEqual(bg.calls.find(c => c[0] === "init"), ["init", true]);
+  assert.deepEqual(bg.stored, { startMinimized: false, enableCloseToTray: true });
   bg.stored.showTooltip = false;
   await bg.events.storage[0]({ showTooltip: {} }, "local");
   await bg.clock.run();
   assert.deepEqual(bg.pushes().at(-1), ["push", 0, ""]);
+});
+
+test("first run: start-in-tray without close-to-tray does nothing, as in Thunderbird", async () => {
+  const bg = await background({ native: { closeToTray: false, startInTray: true } });
+  assert.deepEqual(bg.calls.find(c => c[0] === "sync"), ["sync", false, false]);
+  assert.deepEqual(bg.stored, { startMinimized: false, enableCloseToTray: false });
+});
+
+test("the state left at quit by 'start minimized' keeps the options as they were", async () => {
+  const stored = { startMinimized: true, enableCloseToTray: false };
+  const bg = await background({ stored, native: { closeToTray: true, startInTray: true } });
+  assert.deepEqual(bg.calls.find(c => c[0] === "sync"), ["sync", true, false]);
+  assert.deepEqual(bg.stored, { startMinimized: true, enableCloseToTray: false });
+});
+
+test("at startup Thunderbird's values win over what the options said", async () => {
+  const stored = { startMinimized: false, enableCloseToTray: false };
+  const bg = await background({ stored, native: { closeToTray: false, startInTray: true } });
+  assert.deepEqual(bg.calls.find(c => c[0] === "sync"), ["sync", true, false]);
+  assert.deepEqual(bg.stored, { startMinimized: true, enableCloseToTray: false });
+});
+
+test("a change in Thunderbird's settings reaches the options, once", async () => {
+  const bg = await background({ stored: { startMinimized: false, enableCloseToTray: false } });
+  const set = bg.context.browser.storage.local.set;
+  let writes = 0;
+  bg.context.browser.storage.local.set = async values => (writes++, set(values));
+  await bg.events.nativePref[0](true, false);
+  assert.deepEqual(bg.stored, { startMinimized: false, enableCloseToTray: true });
+  assert.equal(writes, 1);
+  await bg.events.nativePref[0](true, false);
+  assert.equal(writes, 1);
+  await bg.events.nativePref[0](false, true);
+  assert.deepEqual(bg.stored, { startMinimized: true, enableCloseToTray: false });
+});
+
+test("quick changes in Thunderbird's settings end with the last one", async () => {
+  const bg = await background({ stored: { startMinimized: false, enableCloseToTray: false } });
+  await Promise.all([
+    bg.events.nativePref[0](true, false),
+    bg.events.nativePref[0](false, false),
+  ]);
+  assert.deepEqual(bg.stored, { startMinimized: false, enableCloseToTray: false });
+  await Promise.all([
+    bg.events.nativePref[0](true, true),
+    bg.events.nativePref[0](false, true),
+    bg.events.nativePref[0](true, false),
+  ]);
+  assert.deepEqual(bg.stored, { startMinimized: false, enableCloseToTray: true });
 });
 
 test("nothing native is called outside Windows", async () => {
@@ -190,19 +240,32 @@ function experiment({ prefs = {}, xul = {}, badgeArity = 3, startupReason = "APP
   const clock = timers();
   const user = new Map(Object.entries(prefs));
   const observers = new Map();
+  const prefObservers = new Map();
   const windows = [];
   const tray = [];
   const hidden = [];
   const overlay = [];
-  let lifecycle = null;
   const get = (name, fallback) => (user.has(name) ? user.get(name) : fallback);
-  const set = (name, value) => user.set(name, value);
+  // Like the pref service: observers hear about it, synchronously, on a change.
+  const announce = name =>
+    prefObservers.get(name)?.forEach(o => o.observe(null, "nsPref:changed", name));
+  const setBool = (name, value) => {
+    const before = get(name, false);
+    user.set(name, value);
+    if (before !== value) announce(name);
+  };
   const Services = {
     prefs: {
       getBoolPref: get, getStringPref: get, getIntPref: get,
-      setBoolPref: set, setStringPref: set,
+      setBoolPref: setBool, setStringPref: (name, value) => user.set(name, value),
       prefHasUserValue: name => user.has(name),
-      clearUserPref: name => user.delete(name),
+      clearUserPref: name => {
+        const had = user.get(name);
+        user.delete(name);
+        if (had === true) announce(name);
+      },
+      addObserver: (name, o) => (prefObservers.get(name) ?? prefObservers.set(name, new Set()).get(name)).add(o),
+      removeObserver: (name, o) => assert.ok(prefObservers.get(name)?.delete(o), `not observing ${name}`),
     },
     obs: {
       addObserver: (o, t) => (observers.get(t) ?? observers.set(t, new Set()).get(t)).add(o),
@@ -226,9 +289,14 @@ function experiment({ prefs = {}, xul = {}, badgeArity = 3, startupReason = "APP
     : badgeArity === 3
     ? { async updateUnreadCount(count, tip, image) { overlay.push([count, image]); } }
     : { async updateUnreadCount(count, tip) { overlay.push([count]); } };
+  class EventManager {
+    constructor({ register }) { this.register = register; }
+    api() {
+      return { addListener: cb => this.register({ async: (...args) => Promise.resolve(cb(...args)) }) };
+    }
+  }
   const modules = {
-    "ExtensionCommon.sys.mjs": { ExtensionCommon: { ExtensionAPI: class { constructor(e) { this.extension = e; } } } },
-    "AddonManager.sys.mjs": { AddonManager: { addAddonListener: l => (lifecycle = l), removeAddonListener: () => (lifecycle = null) } },
+    "ExtensionCommon.sys.mjs": { ExtensionCommon: { ExtensionAPI: class { constructor(e) { this.extension = e; } }, EventManager } },
     "Timer.sys.mjs": clock,
     "MailNotificationManager.sys.mjs": { MailNotificationManager: manager },
     "WinUnreadBadge.sys.mjs": { WinUnreadBadge: painter },
@@ -260,8 +328,7 @@ function experiment({ prefs = {}, xul = {}, badgeArity = 3, startupReason = "APP
   vm.runInContext(read("api/MinimizeToTray/implementation.js"), context);
   const extension = { startupReason };
   const instance = new context.MinimizeToTray(extension);
-  const api = instance.getAPI().MinimizeToTray;
-  const id = "minimizetotray-restore@hanatarou.github.io";
+  const api = instance.getAPI({}).MinimizeToTray;
 
   function makeWindow({ height = "200px", loaded = true } = {}) {
     const listeners = {};
@@ -287,8 +354,7 @@ function experiment({ prefs = {}, xul = {}, badgeArity = 3, startupReason = "APP
   }
 
   return {
-    api, instance, clock, user, windows, tray, hidden, overlay, observers, manager, Manager, Services, makeWindow,
-    disable: () => lifecycle.onDisabling({ id }),
+    api, instance, clock, user, windows, tray, hidden, overlay, observers, prefObservers, manager, Manager, Services, makeWindow,
   };
 }
 
@@ -296,27 +362,87 @@ const CLOSE = "mail.closeToTray";
 const START = "mail.closeToTray.startInTray";
 const SNAPSHOT = "extensions.minimizetotray-restore.paneSnapshot";
 
-test("the user's native prefs come back on disable, repeatedly", async () => {
-  const tb = experiment({ prefs: { [CLOSE]: true } });
-  const adopted = await tb.api.initNativePrefs(true);
-  assert.deepEqual({ ...adopted }, { startMinimized: false, enableCloseToTray: true });
-  for (let round = 0; round < 2; round++) {
-    // Second round: re-enabled, with stored settings (not a first run).
-    if (round) await tb.api.initNativePrefs(false);
-    await tb.api.syncTraySettings(true, false);
-    assert.equal(tb.user.get(CLOSE), false);
-    tb.disable();
-    assert.equal(tb.user.get(CLOSE), true);
-    assert.equal(tb.user.has(START), false);
-  }
+const LEGACY_BACKUP = "extensions.minimizetotray-restore.nativePrefsBackup";
+const LEGACY_RESTORED = "extensions.minimizetotray-restore.nativePrefsRestored";
+
+/** Listen for the user's changes; returns the list they are collected in. */
+function reported(tb) {
+  const seen = [];
+  tb.api.onNativePrefChanged.addListener((closeToTray, startInTray) => seen.push([closeToTray, startInTray]));
+  return seen;
+}
+
+test("Thunderbird's own settings are read, and 1.4.0's backup prefs are removed", async () => {
+  const tb = experiment({ prefs: { [CLOSE]: true, [LEGACY_BACKUP]: "{}", [LEGACY_RESTORED]: true } });
+  assert.deepEqual({ ...(await tb.api.getNativePrefs()) }, { closeToTray: true, startInTray: false });
+  assert.equal(tb.user.has(LEGACY_BACKUP), false);
+  assert.equal(tb.user.has(LEGACY_RESTORED), false);
 });
 
-test("upgrading from 1.3.x restores defaults, not the add-on's own writes", async () => {
-  const tb = experiment({ prefs: { [CLOSE]: true, [START]: true } });
-  assert.equal(await tb.api.initNativePrefs(false), null);
-  tb.disable();
+test("the options are written to the native prefs; matching prefs are left alone", async () => {
+  const tb = experiment();
+  await tb.api.syncTraySettings(false, false);
   assert.equal(tb.user.has(CLOSE), false);
   assert.equal(tb.user.has(START), false);
+  await tb.api.syncTraySettings(true, false);
+  assert.equal(tb.user.get(START), true);
+  assert.equal(tb.user.has(CLOSE), false);
+  await tb.api.syncTraySettings(true, true);
+  assert.equal(tb.user.get(CLOSE), true);
+});
+
+test("a change made in Thunderbird's settings is reported, the add-on's own writes are not", async () => {
+  const tb = experiment();
+  const seen = reported(tb);
+  await tb.api.syncTraySettings(false, false);
+  tb.Services.prefs.setBoolPref(CLOSE, true);
+  assert.deepEqual(seen, [[true, false]]);
+  tb.Services.prefs.setBoolPref(START, true);
+  assert.deepEqual(seen, [[true, false], [true, true]]);
+  seen.length = 0;
+  await tb.api.syncTraySettings(false, false);
+  assert.deepEqual(seen, []);
+  assert.equal(tb.user.get(CLOSE), false);
+  // "Reset" in about:config clears the value.
+  tb.Services.prefs.setBoolPref(CLOSE, true);
+  seen.length = 0;
+  tb.Services.prefs.clearUserPref(CLOSE);
+  assert.deepEqual(seen, [[false, false]]);
+});
+
+test("the write made at quit for 'start minimized' is not reported", async () => {
+  const tb = experiment();
+  const seen = reported(tb);
+  await tb.api.syncTraySettings(true, false);
+  tb.Services.obs.notifyObservers(null, "quit-application-granted");
+  assert.equal(tb.user.get(CLOSE), true);
+  assert.deepEqual(seen, []);
+  // Nothing stays muted afterwards.
+  tb.Services.prefs.setBoolPref(START, false);
+  assert.deepEqual(seen, [[true, false]]);
+});
+
+test("nothing is reported before the first sync", async () => {
+  const tb = experiment({ prefs: { [CLOSE]: true } });
+  const seen = reported(tb);
+  tb.Services.prefs.setBoolPref(CLOSE, false);
+  assert.deepEqual(seen, []);
+  assert.equal(tb.prefObservers.size, 0);
+  await tb.api.syncTraySettings(false, false);
+  tb.Services.prefs.setBoolPref(START, true);
+  assert.deepEqual(seen, [[false, true]]);
+});
+
+test("disabling leaves Thunderbird's settings as they are and stops reporting", async () => {
+  const tb = experiment();
+  const seen = reported(tb);
+  await tb.api.syncTraySettings(true, true);
+  tb.instance.onShutdown(false);
+  assert.equal(tb.user.get(CLOSE), true);
+  assert.equal(tb.user.get(START), true);
+  assert.ok([...tb.prefObservers.values()].every(set => set.size === 0));
+  tb.Services.prefs.setBoolPref(CLOSE, false);
+  assert.deepEqual(seen, []);
 });
 
 test("native writes are followed by ours; disable removes the hook", async () => {
@@ -421,6 +547,15 @@ test("native prefs are never written if saving them failed", async () => {
   assert.equal(bg.calls.some(c => c[0] === "sync"), false);
   assert.ok(bg.calls.some(c => c[0] === "watch"));
   assert.equal(bg.pushes().length, 1);
+  await bg.events.nativePref[0](true, true);
+  assert.deepEqual(bg.stored, {});
+});
+
+test("a missing native pref event does not stop the other features", async () => {
+  const bg = await background({ noNativeEvent: true });
+  assert.ok(bg.calls.some(c => c[0] === "sync"));
+  assert.ok(bg.calls.some(c => c[0] === "watch"));
+  assert.equal(bg.pushes().length, 1);
 });
 
 test("a stuck paint times out, and only the newest waiting one follows", async () => {
@@ -511,7 +646,15 @@ test("every locale has every key, and every used key exists", () => {
   }
 });
 
-test("the schema and the implementation expose the same functions", () => {
-  const names = JSON.parse(read("api/MinimizeToTray/schema.json"))[0].functions.map(f => f.name);
-  assert.deepEqual(Object.keys(experiment().api).sort(), names.sort());
+test("the schema and the implementation expose the same functions and events", () => {
+  const schema = JSON.parse(read("api/MinimizeToTray/schema.json"))[0];
+  const events = schema.events.map(e => e.name);
+  const api = experiment().api;
+  assert.deepEqual(
+    Object.keys(api).filter(name => !events.includes(name)).sort(),
+    schema.functions.map(f => f.name).sort()
+  );
+  for (const name of events) {
+    assert.equal(typeof api[name].addListener, "function", name);
+  }
 });

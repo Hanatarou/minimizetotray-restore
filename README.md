@@ -56,10 +56,14 @@ searches. The option "Count unread mail in the Inbox only" (off by default)
 narrows this to each account's Inbox, without its subfolders. Windows limits the tooltip length: accounts that don't fit are summed
 in a final "… +N" line.
 
-**Thunderbird's own settings:** while the add-on is enabled, it manages
-Thunderbird's "Close to Tray" and "Start in tray" preferences from its own
-options page; change them there. The values you had before are put back when
-the add-on is disabled or removed.
+**Thunderbird's own settings:** the options "Start Thunderbird minimized
+to the tray" and "Also minimize to tray when closing the window (X)" are the
+same settings as Thunderbird's own
+"Start in tray" and "Close to Tray" (Settings → General). A change in either
+place is carried over to the other at once, and nothing is restored when the
+add-on is disabled or removed: Thunderbird keeps the last values. Thunderbird
+itself only honors "Start in tray" together with "Close to Tray" (its box is
+greyed out otherwise); the add-on's "start minimized" also works without it.
 
 ## Installation
 
@@ -101,7 +105,9 @@ For "start minimized" with zero flash, the add-on temporarily enables the
 native `mail.closeToTray` / `mail.closeToTray.startInTray` prefs right
 before Thunderbird quits, then disables `mail.closeToTray` again once
 running, so the close (X) button keeps its normal behavior unless "Also
-minimize to tray when closing" is explicitly enabled.
+minimize to tray when closing the window (X)" is explicitly enabled. That is
+the only time the two settings differ, and the add-on recognizes it when it
+starts.
 
 For the tray tooltip, Thunderbird's own `MailNotificationManager` writes its
 own count and generic tooltip to the same tray icon, asynchronously and
@@ -117,6 +123,17 @@ Thunderbird's own `WinUnreadBadge` module, honoring `mail.biff.show_badge`.
 One build covers Thunderbird 154–158 and 159+, where the native signatures
 differ: XPConnect ignores the extra argument on older versions, and the badge
 module's parameter count tells whether it needs a badge image.
+
+## Known limitations
+
+- If Thunderbird is updated past the newest version this add-on declares
+  support for (`strict_max_version` in `manifest.json`), Thunderbird disables
+  the add-on until a compatible version is installed. With "Start minimized"
+  on and "Also minimize to tray when closing the window (X)" off,
+  Thunderbird's own "Close to Tray" can then stay on, because the add-on had turned it on for the next
+  start. Turn it off in Thunderbird's settings or install the new version.
+- The add-on depends on internal parts of Thunderbird (a WebExtension
+  Experiment), which can change between versions.
 
 ## Author
 

@@ -1,9 +1,6 @@
 const { ExtensionCommon } = ChromeUtils.importESModule(
   "resource://gre/modules/ExtensionCommon.sys.mjs"
 );
-const { AddonManager } = ChromeUtils.importESModule(
-  "resource://gre/modules/AddonManager.sys.mjs"
-);
 const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs"
 );
@@ -12,8 +9,6 @@ const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
 // importing it manually throws and silently breaks the whole script.
 // `setTimeout` is NOT a global here either (unlike in a WebExtension
 // background page).
-
-const ADDON_ID = "minimizetotray-restore@hanatarou.github.io";
 
 const CLOSE_TO_TRAY_PREF = "mail.closeToTray";
 const START_IN_TRAY_PREF = "mail.closeToTray.startInTray";
@@ -425,9 +420,12 @@ let shutdownObserver = null;
  *
  * It captures the thread pane height of the most recent window. Then, if the
  * user wants "start minimized" without native Close to Tray during normal
- * use, it turns mail.closeToTray on, so Thunderbird's own start-in-tray (which
- * reads the prefs very early at the next boot) hides the window with no flash.
- * syncTraySettings() turns it off again in that next session.
+ * use, it turns mail.closeToTray on (and startInTray too, which is normally
+ * already on at that point), so Thunderbird's own start-in-tray (which reads
+ * the prefs very early at the next boot) hides the window with no flash.
+ * syncTraySettings() turns it off again in that next session. This is the one
+ * moment when Thunderbird's value differs from the add-on's option, and the
+ * add-on recognizes it when it starts (see reconcile() in background.js).
  */
 function registerShutdownHandler() {
   if (shutdownObserver) {
@@ -440,109 +438,91 @@ function registerShutdownHandler() {
         captureMessagePaneState(win);
       }
       if (traySettings.startMinimized && !traySettings.enableCloseToTray) {
-        Services.prefs.setBoolPref(CLOSE_TO_TRAY_PREF, true);
+        // Not reported as a change by the user, like any write of ours.
+        writeNativePrefs({ closeToTray: true, startInTray: true });
       }
     },
   };
   Services.obs.addObserver(shutdownObserver, "quit-application-granted");
 }
 
-// --- The user's own native prefs ---------------------------------------
+// --- Link with Thunderbird's own settings -----------------------------
 //
-// mail.closeToTray and mail.closeToTray.startInTray belong to Thunderbird and
-// have their own checkboxes in its settings. Their values from before this
-// add-on first touched them are saved here and put back on disable/uninstall.
-const BACKUP_PREF = "extensions.minimizetotray-restore.nativePrefsBackup";
-// Set once the originals are back, so that re-enabling saves them again.
-const RESTORED_PREF = "extensions.minimizetotray-restore.nativePrefsRestored";
+// mail.closeToTray and mail.closeToTray.startInTray are the settings behind
+// "Close to Tray" and "Start in tray" in Thunderbird's own settings page. They
+// and the add-on's two options are the same thing: a change made in either
+// place is carried over to the other, so nothing needs saving or restoring
+// when the add-on is disabled or removed.
+//
+// Two things keep this from looping. The add-on's own writes, including the
+// one made at quit time for "start minimized" (see registerShutdownHandler),
+// go through writeNativePrefs and are not reported. The observer is also only
+// set up after the first write, so what happens at startup is not mistaken for
+// a choice of the user.
+const NATIVE_PREFS = [CLOSE_TO_TRAY_PREF, START_IN_TRAY_PREF];
+// Kept by 1.4.0, which restored the user's values when disabled.
+const LEGACY_PREFS = [
+  "extensions.minimizetotray-restore.nativePrefsBackup",
+  "extensions.minimizetotray-restore.nativePrefsRestored",
+];
 
-const userValue = pref =>
-  Services.prefs.prefHasUserValue(pref)
-    ? Services.prefs.getBoolPref(pref)
-    : null;
-
-/**
- * Save the native prefs, once.
- *
- * @param {boolean} firstRun - The add-on has no stored settings yet.
- * @returns {?{startMinimized: boolean, enableCloseToTray: boolean}} On a first
- *   run, the settings matching what the user had configured natively.
- */
-function backupNativePrefs(firstRun) {
-  if (Services.prefs.prefHasUserValue(BACKUP_PREF)) {
-    return null;
-  }
-  // Otherwise this is an upgrade from 1.3.x, where the current values are the
-  // add-on's own writes and the originals are already lost: save "default".
-  const trustworthy =
-    firstRun || Services.prefs.getBoolPref(RESTORED_PREF, false);
-  const backup = {
-    closeToTray: trustworthy ? userValue(CLOSE_TO_TRAY_PREF) : null,
-    startInTray: trustworthy ? userValue(START_IN_TRAY_PREF) : null,
-  };
-  Services.prefs.setStringPref(BACKUP_PREF, JSON.stringify(backup));
-  Services.prefs.clearUserPref(RESTORED_PREF);
-
-  if (!firstRun) {
-    return null;
-  }
-  const enableCloseToTray = backup.closeToTray === true;
+function readNativePrefs() {
   return {
-    startMinimized: enableCloseToTray && backup.startInTray === true,
-    enableCloseToTray,
+    closeToTray: Services.prefs.getBoolPref(CLOSE_TO_TRAY_PREF, false),
+    startInTray: Services.prefs.getBoolPref(START_IN_TRAY_PREF, false),
   };
 }
 
-function restoreNativeTrayPrefs() {
-  if (!Services.prefs.prefHasUserValue(BACKUP_PREF)) {
-    return;
-  }
-  let backup = {};
+/** Functions to call when the user changes the native prefs. */
+const nativePrefListeners = new Set();
+let nativePrefObserver = null;
+// True while this add-on writes the prefs itself.
+let writingNativePrefs = false;
+
+/** Write the native prefs, leaving alone any that already have that value. */
+function writeNativePrefs({ closeToTray, startInTray }) {
+  writingNativePrefs = true;
   try {
-    backup = JSON.parse(Services.prefs.getStringPref(BACKUP_PREF));
-  } catch (ex) {
-    console.error(LOG_PREFIX, "Unreadable pref backup, using defaults.", ex);
-  }
-  for (const [pref, value] of [
-    [CLOSE_TO_TRAY_PREF, backup.closeToTray],
-    [START_IN_TRAY_PREF, backup.startInTray],
-  ]) {
-    if (typeof value === "boolean") {
-      Services.prefs.setBoolPref(pref, value);
-    } else {
-      Services.prefs.clearUserPref(pref);
+    for (const [pref, value] of [
+      [CLOSE_TO_TRAY_PREF, closeToTray],
+      [START_IN_TRAY_PREF, startInTray],
+    ]) {
+      if (Services.prefs.getBoolPref(pref, false) !== value) {
+        Services.prefs.setBoolPref(pref, value);
+      }
     }
+  } finally {
+    writingNativePrefs = false;
   }
-  Services.prefs.clearUserPref(BACKUP_PREF);
-  Services.prefs.clearUserPref(PANE_SNAPSHOT_PREF);
-  Services.prefs.setBoolPref(RESTORED_PREF, true);
 }
 
-/**
- * Listens for this specific add-on being disabled or uninstalled (as
- * opposed to updated, which also tears down the old version but should NOT
- * reset the user's settings) and cleans up native prefs at that point.
- */
-const addonLifecycleListener = {
-  onDisabling(addon) {
-    if (addon.id === ADDON_ID) {
-      restoreNativeTrayPrefs();
-    }
-  },
-  onUninstalling(addon) {
-    if (addon.id === ADDON_ID) {
-      restoreNativeTrayPrefs();
-    }
-  },
-};
-
-let addonListenerRegistered = false;
-function registerAddonLifecycleListener() {
-  if (addonListenerRegistered) {
+function registerNativePrefObserver() {
+  if (nativePrefObserver) {
     return;
   }
-  addonListenerRegistered = true;
-  AddonManager.addAddonListener(addonLifecycleListener);
+  nativePrefObserver = {
+    // Called synchronously by the pref service, also for our own writes.
+    observe() {
+      if (writingNativePrefs) {
+        return;
+      }
+      const { closeToTray, startInTray } = readNativePrefs();
+      nativePrefListeners.forEach(notify => notify(closeToTray, startInTray));
+    },
+  };
+  NATIVE_PREFS.forEach(pref =>
+    Services.prefs.addObserver(pref, nativePrefObserver)
+  );
+}
+
+function unregisterNativePrefObserver() {
+  if (nativePrefObserver) {
+    NATIVE_PREFS.forEach(pref =>
+      Services.prefs.removeObserver(pref, nativePrefObserver)
+    );
+    nativePrefObserver = null;
+  }
+  nativePrefListeners.clear();
 }
 
 /**
@@ -789,13 +769,25 @@ function watchStartup() {
 }
 
 var MinimizeToTray = class extends ExtensionCommon.ExtensionAPI {
-  getAPI() {
+  getAPI(context) {
     const { extension } = this;
     return {
       MinimizeToTray: {
-        async initNativePrefs(firstRun) {
-          registerAddonLifecycleListener();
-          return backupNativePrefs(firstRun);
+        onNativePrefChanged: new ExtensionCommon.EventManager({
+          context,
+          name: "MinimizeToTray.onNativePrefChanged",
+          register(fire) {
+            const notify = (closeToTray, startInTray) =>
+              Promise.resolve(fire.async(closeToTray, startInTray)).catch(ex =>
+                console.error(LOG_PREFIX, "Failed to report a pref change.", ex)
+              );
+            nativePrefListeners.add(notify);
+            return () => nativePrefListeners.delete(notify);
+          },
+        }).api(),
+        async getNativePrefs() {
+          LEGACY_PREFS.forEach(pref => Services.prefs.clearUserPref(pref));
+          return readNativePrefs();
         },
         async watch() {
           watchAllWindows();
@@ -814,8 +806,11 @@ var MinimizeToTray = class extends ExtensionCommon.ExtensionAPI {
 
           // Off while running unless explicitly wanted, so that the close (X)
           // button behaves normally (see registerShutdownHandler).
-          Services.prefs.setBoolPref(CLOSE_TO_TRAY_PREF, enableCloseToTray);
-          Services.prefs.setBoolPref(START_IN_TRAY_PREF, startMinimized);
+          writeNativePrefs({
+            closeToTray: enableCloseToTray,
+            startInTray: startMinimized,
+          });
+          registerNativePrefObserver();
         },
         async updateTrayTooltip(unreadCount, tooltip) {
           const count = Math.max(0, unreadCount);
@@ -838,18 +833,15 @@ var MinimizeToTray = class extends ExtensionCommon.ExtensionAPI {
   /**
    * Called when Thunderbird quits (isAppShutdown), or when the add-on is
    * disabled, updated or uninstalled. In the latter cases, remove everything
-   * this script registered. Native prefs are restored separately, by
-   * addonLifecycleListener, because an update must keep the user's settings.
+   * this script registered. The native prefs are left as they are: they are
+   * the user's own settings, kept equal to the add-on's options.
    */
   onShutdown(isAppShutdown) {
     if (isAppShutdown) {
       return;
     }
     disposed = true;
-    if (addonListenerRegistered) {
-      AddonManager.removeAddonListener(addonLifecycleListener);
-      addonListenerRegistered = false;
-    }
+    unregisterNativePrefObserver();
     if (shutdownObserver) {
       Services.obs.removeObserver(shutdownObserver, "quit-application-granted");
       shutdownObserver = null;

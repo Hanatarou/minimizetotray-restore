@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.5.0
+
+### Changed
+
+- **The options "Start Thunderbird minimized to the tray" and "Also minimize
+  to tray when closing the window (X)" are now Thunderbird's own "Start in
+  tray" and "Close to Tray" settings.** A change
+  made in either place (the add-on's options, Thunderbird's settings page or
+  `about:config`) is carried over to the other at once. At startup
+  Thunderbird's values win, except for the state the add-on itself leaves at
+  quit for "start minimized" without "Close to Tray".
+- **Disabling or removing the add-on no longer puts back older values.**
+  Thunderbird keeps the last ones, which are yours. The backup entries left in
+  the profile by 1.4.0 are removed on the first start.
+
+### Internal
+
+- The experiment API now has `getNativePrefs()` and the
+  `onNativePrefChanged` event, in place of `initNativePrefs()`; the backup,
+  restore and add-on lifecycle code is gone.
+- Tests for the link: the add-on's own writes and the write made at quit are
+  not reported, nothing is reported before the first sync, and the observers
+  are removed when the add-on is disabled or updated.
+- README: documented the known limitations.
+
 ## 1.4.0
 
 ### Added
